@@ -1,6 +1,6 @@
 // --- IMPORTACIÓN DE LIBRERÍAS DE FIREBASE ---
 import { initializeApp } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-app.js";
-import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-database.js";
+import { getDatabase, ref, onValue, set, push, remove } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-database.js";
 
 // --- CONFIGURACIÓN DE FIREBASE (Tus credenciales completas) ---
 const firebaseConfig = {
@@ -24,9 +24,9 @@ let appState = {
         { id: 'zona1', name: 'Cargando Zona...', plantProfile: 'Césped', humidity: 0, status: 'ok' },
     ],
     nextIrrigation: {
-        zoneId: null,
-        countdownSeconds: 0,
-        reason: 'Esperando datos...'
+        zoneId: 2,
+        countdownSeconds: 11700,
+        reason: 'Humedad baja proyectada'
     },
     activityLog: [
         { icon: 'wifi', text: "Inicializando conexión con Firebase...", time: "Ahora" }
@@ -37,7 +37,7 @@ let appState = {
         weather: { condition: 'Cargando...', temperature: '--' },
         energy: { 
             projection: { sunHours: '--', generatedWh: '---', finalCharge: '--' },
-            batteryLevel: 85
+            batteryLevel: 85 
         }
     },
     ui: {
@@ -80,17 +80,17 @@ let humidityChart = null, savingsChart = null;
 
 // --- FUNCIONES DE RENDERIZADO ---
 function createZoneCardHTML(zone) {
-    const plantProfile = zone.perfilPlanta || 'Perfil Desconocido';
-    const zoneName = zone.nombre || zone.name || `Zona ${zone.id}`;
-
-    let status = 'ok';
-    if (zone.humedad < 40) status = 'needs_water';
-    if (zone.humedad > 85) status = 'rain_pause';
+    // La lógica de estado ahora es más robusta
+    let status = zone.status || 'ok';
+    if (zone.humedad < 40 && status !== 'error') status = 'needs_water';
+    if (zone.humedad > 85 && status !== 'error') status = 'rain_pause';
     if (zone.comando === "REGAR") status = 'watering';
-    if (zone.status === 'error') status = 'error';
     
     const statusInfo = appState.isSystemPaused ? statusMap.paused : statusMap[status];
-    const actionButton = `<button class="water-now-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none" data-zone-id="${zone.id}"><i data-lucide="play" class="w-5 h-5 mr-2"></i> Regar Ahora</button>`;
+    
+    const actionButton = zone.status === 'error'
+        ? `<button class="reactivate-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-yellow-500 hover:bg-yellow-600" data-id="${zone.id}"><i data-lucide="refresh-cw" class="w-5 h-5 mr-2"></i> Reactivar</button>`
+        : `<button class="water-now-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none" data-zone-id="${zone.id}" ${appState.isSystemPaused ? 'disabled' : ''}><i data-lucide="play" class="w-5 h-5 mr-2"></i> Regar Ahora</button>`;
     
     return `
         <div class="glass-card ${statusInfo.cardClass}">
@@ -98,12 +98,12 @@ function createZoneCardHTML(zone) {
             <div class="p-4 sm:p-6 flex flex-col justify-between gap-4 h-full">
                 <div>
                     <div class="flex justify-between items-start">
-                        <h3 class="text-lg sm:text-xl font-bold text-white pr-2">${zoneName}</h3>
+                        <h3 class="text-lg sm:text-xl font-bold text-white pr-2">${zone.name}</h3>
                         <div class="status-icon-bg p-3 rounded-full" style="background-color: ${statusInfo.colorHex}20;">
                             <i data-lucide="${statusInfo.icon}" class="w-6 h-6 sm:h-8 sm:w-8" style="color: ${statusInfo.colorHex};"></i>
                         </div>
                     </div>
-                    <p class="text-sm text-slate-400 -mt-2">${plantProfile}</p>
+                    <p class="text-sm text-slate-400 -mt-2">${zone.plantProfile}</p>
                     <div class="my-6 text-center">
                         <p class="text-base font-medium text-slate-300">${statusInfo.text}</p>
                         <p class="text-5xl font-extrabold text-white mt-2">${zone.humedad !== undefined ? zone.humedad : '--'}%</p>
@@ -112,9 +112,12 @@ function createZoneCardHTML(zone) {
                 </div>
                 <div class="flex flex-col gap-2">
                     ${actionButton}
-                     <div class="flex gap-2">
+                    <div class="flex gap-2">
                         <button class="stats-btn bg-slate-700 hover:bg-slate-600 text-slate-300 font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center" data-zone-id="${zone.id}">
                             <i data-lucide="bar-chart-3" class="w-5 h-5 mr-2"></i> Gráficos
+                        </button>
+                        <button class="delete-zone-btn bg-red-900/50 hover:bg-red-900/80 text-red-400 p-2 rounded-lg transition-transform transform hover:scale-110" data-zone-id="${zone.id}">
+                            <i data-lucide="trash-2" class="w-5 h-5"></i>
                         </button>
                     </div>
                 </div>
@@ -122,8 +125,47 @@ function createZoneCardHTML(zone) {
         </div>`;
 }
 
-function renderNextIrrigation() { /* ... Tu código original aquí ... */ }
-function renderActivityLog() { /* ... Tu código original aquí ... */ }
+function renderNextIrrigation() {
+    if (appState.isSystemPaused || !appState.nextIrrigation.zoneId) {
+        DOMElements.nextIrrigationContent.innerHTML = `<div class="text-center text-slate-400 py-8 flex flex-col items-center justify-center h-full"><i data-lucide="${appState.isSystemPaused ? 'pause-circle' : 'check-circle-2'}" class="w-12 h-12 mx-auto mb-2 ${!appState.isSystemPaused ? 'text-green-500' : ''}"></i><p>${appState.isSystemPaused ? 'El riego automático está pausado.' : 'No hay riegos programados.'}</p></div>`;
+        return;
+    }
+    const zone = appState.zones.find(z => z.id == appState.nextIrrigation.zoneId);
+    if (!zone) return;
+
+    const s = appState.nextIrrigation.countdownSeconds;
+    const h = Math.floor(s / 3600).toString().padStart(2, '0');
+    const m = Math.floor((s % 3600) / 60).toString().padStart(2, '0');
+    
+    DOMElements.nextIrrigationContent.innerHTML = `
+        <div class="flex items-center gap-4">
+            <div class="p-3 bg-blue-500/20 rounded-lg"><i data-lucide="clock" class="w-10 h-10 text-blue-400"></i></div>
+            <div>
+                <p class="font-bold text-white text-xl">${zone.name}</p>
+                <p class="text-3xl font-extrabold text-cyan-400">${h}:${m}</p>
+                <p class="text-xs text-slate-400">Motivo: ${appState.nextIrrigation.reason}</p>
+            </div>
+        </div>
+        <button id="skip-irrigation-btn" class="modal-btn-secondary w-full mt-4">Omitir este Riego</button>`;
+    
+    document.getElementById('skip-irrigation-btn').addEventListener('click', () => {
+        logActivity('skip-forward', `Riego de '${zone.name}' omitido por el usuario.`);
+        appState.nextIrrigation.zoneId = null;
+        renderAll();
+    });
+}
+
+function renderActivityLog() {
+    DOMElements.activityLogList.innerHTML = appState.activityLog.map(log => `
+        <li class="flex items-center gap-3">
+            <div class="p-2 bg-slate-700 rounded-full"><i data-lucide="${log.icon}" class="w-4 h-4 text-slate-400"></i></div>
+            <div class="flex-1">
+                <p class="text-sm text-slate-300">${log.text}</p>
+                <p class="text-xs text-slate-500">${log.time}</p>
+            </div>
+        </li>
+    `).join('');
+}
 
 function renderAll() {
     document.getElementById('total-savings').textContent = appState.global.totalSavings.toLocaleString('es-GT');
@@ -151,16 +193,18 @@ function connectToFirebase() {
         if (data) {
             appState.zones = Object.keys(data).map(key => ({
                 id: key,
+                name: data[key].nombre || `Zona ${key.slice(-1)}`, // Asignar nombre
+                plantProfile: data[key].perfilPlanta || 'Desconocido',
                 ...data[key]
             }));
             if (appState.activityLog[0].text.startsWith("Inicializando")) {
                 logActivity('database', 'Conexión con Firebase exitosa. Mostrando datos reales.');
             }
         } else {
-            appState.zones = []; // Si no hay zonas, vaciamos el array
+            appState.zones = [];
             logActivity('alert-triangle', 'No se encontraron zonas en la base de datos.');
         }
-        renderAll(); // Volvemos a dibujar toda la interfaz con los datos reales
+        renderAll();
     }, (error) => {
         console.error("Error al leer datos de Firebase:", error);
         logActivity('wifi-off', 'Error de conexión con Firebase. Revisa la configuración y las reglas de seguridad.');
@@ -175,17 +219,32 @@ function addEventListenersToCards() {
             if (zoneId) {
                 const commandRef = ref(database, `zonas/${zoneId}/comando`);
                 set(commandRef, "REGAR")
-                    .then(() => {
-                        logActivity('send', `Orden de riego enviada a ${zoneId}.`);
-                    })
-                    .catch((error) => {
-                        console.error("Error al enviar orden:", error);
-                        logActivity('alert-circle', `Error al enviar orden a ${zoneId}.`);
-                    });
+                    .then(() => logActivity('send', `Orden de riego enviada a ${zoneId}.`))
+                    .catch((error) => logActivity('alert-circle', `Error al enviar orden a ${zoneId}.`));
             }
         });
     });
-    // ... aquí irían los listeners de los otros botones como 'stats-btn'
+
+    DOMElements.zonesContainer.querySelectorAll('.stats-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const zoneId = e.currentTarget.dataset.zoneId;
+            const zone = appState.zones.find(z => z.id === zoneId);
+            if(zone) {
+                document.getElementById('stats-modal-title').textContent = `Estadísticas de: ${zone.name}`;
+                renderCharts(zone); 
+                DOMElements.statsModal.classList.remove('hidden');
+            }
+        });
+    });
+
+    DOMElements.zonesContainer.querySelectorAll('.delete-zone-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const zoneId = e.currentTarget.dataset.zoneId;
+            appState.ui.zoneToDeleteId = zoneId;
+            DOMElements.deleteConfirmModal.classList.remove('hidden');
+            lucide.createIcons();
+        });
+    });
 }
 
 function logActivity(icon, text) {
@@ -196,34 +255,103 @@ function logActivity(icon, text) {
     lucide.createIcons();
 }
 
+function renderCharts(zone) {
+    // ... Tu código de gráficos original aquí ...
+}
+
 function initEventListeners() {
-    // Aquí se deben pegar TODOS los event listeners de tu versión original:
-    // - add-zone-btn
-    // - cancel-add-zone
-    // - add-zone-form
-    // - delete-confirm-modal (confirm-delete, cancel-delete)
-    // - stats-modal (close-stats-modal)
-    // - location-modal (location-btn, cancel-location, country-select, city-search-input, city-suggestions, location-form)
-    // - system-mode-toggle
+    document.getElementById('add-zone-btn').addEventListener('click', () => DOMElements.addZoneModal.classList.remove('hidden'));
+    document.getElementById('cancel-add-zone').addEventListener('click', () => DOMElements.addZoneModal.classList.add('hidden'));
+    
+    DOMElements.addZoneForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const formData = new FormData(e.target);
+        const newZoneName = formData.get('zone-name');
+        const newPlantProfile = formData.get('plant-profile');
+        
+        // Creamos una nueva entrada en la base de datos
+        const zonesRef = ref(database, 'zonas');
+        const newZoneRef = push(zonesRef); // push() genera un ID único
+        set(newZoneRef, {
+            nombre: newZoneName,
+            perfilPlanta: newPlantProfile,
+            humedad: 0, // Valor inicial
+            comando: "NINGUNO"
+        }).then(() => {
+            logActivity('plus-circle', `Nueva zona '${newZoneName}' añadida.`);
+            DOMElements.addZoneForm.reset();
+            DOMElements.addZoneModal.classList.add('hidden');
+        }).catch((error) => {
+            logActivity('alert-circle', `Error al añadir zona.`);
+            console.error(error);
+        });
+    });
+
+    document.getElementById('confirm-delete').addEventListener('click', () => {
+        if (appState.ui.zoneToDeleteId) {
+            const zoneRef = ref(database, `zonas/${appState.ui.zoneToDeleteId}`);
+            remove(zoneRef).then(() => {
+                logActivity('trash-2', `Zona '${appState.ui.zoneToDeleteId}' eliminada.`);
+                DOMElements.deleteConfirmModal.classList.add('hidden');
+                appState.ui.zoneToDeleteId = null;
+            }).catch((error) => {
+                logActivity('alert-circle', `Error al eliminar zona.`);
+                console.error(error);
+            });
+        }
+    });
+    document.getElementById('cancel-delete').addEventListener('click', () => { DOMElements.deleteConfirmModal.classList.add('hidden'); appState.ui.zoneToDeleteId = null; });
+    
+    document.getElementById('close-stats-modal').addEventListener('click', () => {
+        DOMElements.statsModal.classList.add('hidden');
+        if (humidityChart) humidityChart.destroy();
+        if (savingsChart) savingsChart.destroy();
+    });
+
+    DOMElements.systemModeToggle.addEventListener('change', (e) => {
+        appState.isSystemPaused = !e.target.checked;
+        DOMElements.systemModeText.textContent = appState.isSystemPaused ? 'Pausado' : 'Automático';
+        DOMElements.systemModeText.classList.toggle('text-red-400', appState.isSystemPaused);
+        DOMElements.systemModeText.classList.toggle('text-green-400', !appState.isSystemPaused);
+        logActivity('power', `Sistema puesto en modo ${appState.isSystemPaused ? 'Pausa' : 'Automático'}.`);
+        renderAll();
+    });
+
+    // ... El resto de listeners de ubicación van aquí si los necesitas ...
+}
+
+// --- SIMULACIÓN Y CICLO PRINCIPAL ---
+function simulateUpdates() {
+    setInterval(() => {
+        if (!appState.isSystemPaused) {
+            // Ya no simulamos la humedad, eso viene de Firebase.
+            // Solo simulamos el countdown.
+            if (appState.nextIrrigation.countdownSeconds > 0) {
+                appState.nextIrrigation.countdownSeconds--;
+            }
+        }
+        // Llamamos a renderAll() desde la función onValue de Firebase para evitar
+        // sobreescribir los datos reales con los de simulación.
+        // Solo renderizamos lo que no depende de Firebase aquí.
+        renderNextIrrigation();
+        renderActivityLog();
+    }, 1000);
 }
 
 // --- INICIALIZACIÓN ---
 document.addEventListener('DOMContentLoaded', () => {
-    // 1. Renderiza la UI inmediatamente con los datos de simulación
-    renderAll();
-    
-    // 2. Inicializa todos los event listeners
     initEventListeners();
+    renderAll(); // Render inicial con datos de simulación
     
-    // 3. Conecta a Firebase para empezar a recibir datos reales
     try {
-        connectToFirebase();
+        connectToFirebase(); // Conecta y empieza a escuchar datos reales
     } catch(e) {
-        console.error("Error al inicializar Firebase. Revisa tu configuración y el App ID.", e);
+        console.error("Error al inicializar Firebase. Revisa tu configuración.", e);
         logActivity('alert-triangle', 'Error de configuración de Firebase.');
     }
 
-    // 4. El resto de la lógica de UI (reloj, fondo, etc.)
+    simulateUpdates(); // Inicia las simulaciones que no son de Firebase
+
     function updateClock() {
         const now = new Date();
         document.getElementById('current-time').textContent = now.toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' });
@@ -244,11 +372,4 @@ document.addEventListener('DOMContentLoaded', () => {
     animate();
     window.addEventListener('resize', () => { setupCanvas(); initParticles(); });
 });
-
-// --- COPIA AQUÍ LAS FUNCIONES COMPLETAS QUE FALTAN DE TU VERSIÓN ORIGINAL ---
-// - renderNextIrrigation
-// - renderActivityLog
-// - initEventListeners
-// - renderCharts
-// - etc.
 
