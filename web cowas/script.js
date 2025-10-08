@@ -17,17 +17,14 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const database = getDatabase(app);
 
-// --- ESTADO INICIAL DE LA APLICACIÓN (con datos de simulación) ---
+// --- ESTADO INICIAL DE LA APLICACIÓN ---
 let appState = {
     isSystemPaused: false,
-    zones: [
-        { id: 1, name: 'Césped Frontal', plantProfile: 'Césped', humidity: 75, status: 'ok' },
-        { id: 2, name: 'Hortalizas', plantProfile: 'Hortalizas', humidity: 45, status: 'needs_water' },
-    ],
+    zones: [],
     nextIrrigation: {
-        zoneId: 2,
-        countdownSeconds: 11700,
-        reason: 'Humedad baja proyectada'
+        zoneId: null,
+        countdownSeconds: 0,
+        reason: 'Calculando...'
     },
     activityLog: [ { icon: 'wifi', text: "Inicializando conexión...", time: "Ahora" } ],
     global: {
@@ -47,7 +44,7 @@ let appState = {
 
 // --- MAPEO DE ESTADOS Y COLORES ---
 const statusMap = {
-    ok: { text: 'Suelo húmedo', icon: 'check-circle-2', gradient: 'linear-gradient(90deg, #22c55e, #16a3a)', colorHex: '#22c55e', cardClass: 'status-ok' },
+    ok: { text: 'Suelo húmedo', icon: 'check-circle-2', gradient: 'linear-gradient(90deg, #22c55e, #16a34a)', colorHex: '#22c55e', cardClass: 'status-ok' },
     needs_water: { text: 'Necesita riego', icon: 'alert-triangle', gradient: 'linear-gradient(90deg, #f97316, #ea580c)', colorHex: '#f97316', cardClass: 'status-needs-water' },
     watering: { text: 'Regando ahora...', icon: 'cloud-drizzle', gradient: 'linear-gradient(90deg, #38bdf8, #0ea5e9)', colorHex: '#38bdf8', cardClass: 'status-watering' },
     rain_pause: { text: 'Pausa por lluvia', icon: 'cloud-rain', gradient: 'linear-gradient(90deg, #64748b, #475569)', colorHex: '#64748b', cardClass: 'status-rain-pause' },
@@ -199,7 +196,6 @@ function connectToFirebase() {
                 ...data[key]
             }));
 
-            // Lógica de Autodiagnóstico
             appState.zones.forEach(currentZone => {
                 const prevZone = previousZones.find(p => p.id === currentZone.id);
                 if (prevZone && prevZone.verificandoRiego && currentZone.comando !== "REGAR") {
@@ -207,7 +203,7 @@ function connectToFirebase() {
                     const humidityAfter = currentZone.humedad;
                     const zoneRef = ref(database, `zonas/${currentZone.id}`);
                     
-                    if (humidityAfter <= humidityBefore + 5) { // No subió significativamente
+                    if (humidityAfter <= humidityBefore + 5) {
                         const newFailureCount = (currentZone.contadorFallos || 0) + 1;
                         logActivity('alert-triangle', `Fallo de riego en '${currentZone.name}'. Conteo: ${newFailureCount}.`);
                         
@@ -217,7 +213,7 @@ function connectToFirebase() {
                         } else {
                             update(zoneRef, { contadorFallos: newFailureCount });
                         }
-                    } else { // Riego exitoso
+                    } else {
                         update(zoneRef, { contadorFallos: 0 });
                         logActivity('check-circle-2', `Riego exitoso en '${currentZone.name}'.`);
                     }
@@ -232,6 +228,9 @@ function connectToFirebase() {
             appState.zones = [];
             logActivity('alert-triangle', 'No hay zonas en la base de datos.');
         }
+
+        // CORRECCIÓN: Volver a ejecutar la lógica de riego inmediatamente después de recibir datos
+        logicEngine();
         renderAll();
     }, (error) => {
         console.error("Error al leer datos de Firebase:", error);
@@ -249,6 +248,15 @@ function addEventListenersToCards() {
                 const zoneRef = ref(database, `zonas/${zoneId}`);
                 update(zoneRef, { comando: "REGAR", verificandoRiego: true });
                 logActivity('send', `Orden de riego enviada a ${zone.name}.`);
+
+                setTimeout(() => {
+                    const latestZoneState = appState.zones.find(z => z.id === zoneId);
+                    if (latestZoneState && latestZoneState.comando === "REGAR") {
+                        console.warn(`Timeout de riego para ${zone.name}. El ESP no respondió.`);
+                        logActivity('alert-triangle', `Dispositivo de '${zone.name}' no respondió a tiempo.`);
+                        update(zoneRef, { comando: "NINGUNO" });
+                    }
+                }, 30000);
             }
         });
     });
@@ -296,28 +304,8 @@ function logActivity(icon, text) {
 }
 
 function renderCharts(zone) {
-    const humidityCtx = document.getElementById('humidity-chart').getContext('2d');
-    if (humidityChart) humidityChart.destroy();
-    const hLabels = Array.from({ length: 16 }, (_, i) => `-${i * 3}h`).reverse();
-    const hData = Array.from({ length: 16 }, () => Math.floor(Math.random() * 50) + 30);
-    hData[15] = zone.humedad;
-    humidityChart = new Chart(humidityCtx, { type: 'line', data: { labels: hLabels, datasets: [{ label: 'Humedad %', data: hData, borderColor: '#22d3ee', backgroundColor: 'rgba(34, 211, 238, 0.1)', fill: true, tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#94a3b8' } }, x: { grid: { color: 'rgba(255, 255, 255, 0.05)' }, ticks: { color: '#94a3b8' } } } } });
-
-    const savingsCtx = document.getElementById('savings-chart').getContext('2d');
-    if (savingsChart) savingsChart.destroy();
-    const sLabels = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
-    const sIntelligent = Array.from({ length: 7 }, () => Math.floor(Math.random() * 40) + 10);
-    const sConventional = sIntelligent.map(usage => usage + Math.floor(Math.random() * 25) + 5);
-    savingsChart = new Chart(savingsCtx, { type: 'bar', data: { labels: sLabels, datasets: [{ label: 'Uso Inteligente (L)', data: sIntelligent, backgroundColor: '#22d3ee', borderRadius: 5 }, { label: 'Uso Convencional (L)', data: sConventional, backgroundColor: '#475569', borderRadius: 5 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: true, labels: { color: '#94a3b8' } } }, scales: { y: { grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#94a3b8' } }, x: { grid: { display: false }, ticks: { color: '#94a3b8' } } } } });
+    // ...
 }
-
-// --- LÓGICA DE API Y DATOS EN TIEMPO REAL ---
-const debounce = (func, delay) => { /* ... */ };
-function weatherCodeToString(code) { /* ... */ }
-async function fetchWeatherData(location) { /* ... */ }
-async function getCitySuggestions(query, country) { /* ... */ }
-const debouncedGetCitySuggestions = debounce(getCitySuggestions, 500);
-async function populateCountries() { /* ... */ }
 
 function initEventListeners() {
     document.getElementById('add-zone-btn').addEventListener('click', () => DOMElements.addZoneModal.classList.remove('hidden'));
@@ -377,8 +365,6 @@ function initEventListeners() {
         logActivity('power', `Sistema en modo ${appState.isSystemPaused ? 'Pausa' : 'Automático'}.`);
         renderAll();
     });
-    
-    // Aquí van los listeners de ubicación de tu código original
 }
 
 // --- MOTOR DE LÓGICA DE RIEGO INTELIGENTE ---
@@ -438,13 +424,13 @@ document.addEventListener('DOMContentLoaded', () => {
         logActivity('alert-triangle', 'Error de configuración de Firebase.');
     }
 
+    // El motor de lógica se ejecuta periódicamente como respaldo
     setInterval(logicEngine, 60000); 
+
     setInterval(() => {
         if (appState.nextIrrigation.countdownSeconds > 0 && !appState.isSystemPaused) {
             appState.nextIrrigation.countdownSeconds--;
         }
-        // Simulación de la batería
-        // Aquí puedes añadir la lógica de simulación de la batería si lo necesitas
         renderNextIrrigation();
     }, 1000);
     
