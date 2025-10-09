@@ -151,13 +151,14 @@ function renderNextIrrigation() {
     const s = appState.nextIrrigation.countdownSeconds;
     const h = Math.floor(s / 3600).toString().padStart(2, '0');
     const m = Math.floor((s % 3600) / 60).toString().padStart(2, '0');
+    const sec = (s % 60).toString().padStart(2, '0'); // Añadimos segundos para el countdown corto
     
     DOMElements.nextIrrigationContent.innerHTML = `
         <div class="flex items-center gap-4">
             <div class="p-3 bg-blue-500/20 rounded-lg"><i data-lucide="clock" class="w-10 h-10 text-blue-400"></i></div>
             <div>
                 <p class="font-bold text-white text-xl">${zone.name}</p>
-                <p class="text-3xl font-extrabold text-cyan-400">${h}:${m}</p>
+                <p class="text-3xl font-extrabold text-cyan-400">${h}:${m}:${sec}</p>
                 <p class="text-xs text-slate-400">Motivo: ${appState.nextIrrigation.reason}</p>
             </div>
         </div>
@@ -262,7 +263,7 @@ function addEventListenersToCards() {
     DOMElements.zonesContainer.querySelectorAll('.water-now-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
-            console.log(`Clic en "Regar Ahora" para la zona: ${zoneId}`); // DEBUG
+            console.log(`Clic en "Regar Ahora" para la zona: ${zoneId}`);
             const zone = appState.zones.find(z => z.id === zoneId);
             if (zone) {
                 const zoneRef = ref(database, `zonas/${zoneId}`);
@@ -283,12 +284,16 @@ function addEventListenersToCards() {
     DOMElements.zonesContainer.querySelectorAll('.reactivate-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
-            console.log(`Clic en "Reactivar" para la zona: ${zoneId}`); // DEBUG
             const zone = appState.zones.find(z => z.id === zoneId);
             if (zone) {
+                // Actualización visual instantánea
+                zone.status = 'ok';
+                zone.contadorFallos = 0;
+                renderAll();
+
                 const zoneRef = ref(database, `zonas/${zoneId}`);
                 update(zoneRef, { status: 'ok', contadorFallos: 0 });
-                logActivity('check-circle-2', `Zona '${zone.name}' reactivada manualmente.`);
+                logActivity('check-circle-2', `Zona '${zone.name}' reactivada manually.`);
             }
         });
     });
@@ -427,22 +432,25 @@ function initEventListeners() {
 
 // --- MOTOR DE LÓGICA DE RIEGO INTELIGENTE ---
 function logicEngine() {
+    console.log("--- Ejecutando Logic Engine ---");
+
     if (appState.isSystemPaused || appState.zones.length === 0) {
         appState.nextIrrigation = { zoneId: null, reason: 'Sistema en pausa o sin zonas.', status: 'paused' };
         return;
     }
     
-    // Si ya hay un riego programado (ej. emergencia), no lo sobreescribas.
     if (appState.nextIrrigation.zoneId && appState.nextIrrigation.countdownSeconds > 0) {
+        console.log("Ya hay un riego programado, no se harán cambios. Faltan:", appState.nextIrrigation.countdownSeconds);
         return;
     }
 
     // Nivel 1: Emergencia
-    // ✅ CORRECCIÓN APLICADA: Se eliminó "z.status !== 'error'" para que una zona
-    // fuera de servicio PUEDA recibir un riego de emergencia si su humedad es crítica.
     const criticalZones = appState.zones.filter(z => z.humedad <= 10);
     if (criticalZones.length > 0) {
         const targetZone = criticalZones.sort((a, b) => a.humedad - b.humedad)[0];
+        
+        console.log(`¡ZONA CRÍTICA DETECTADA! ${targetZone.name} con ${targetZone.humedad}%. Programando riego en 2 minutos.`);
+
         appState.nextIrrigation = {
             zoneId: targetZone.id,
             countdownSeconds: 120, // 2 minutos
@@ -458,6 +466,7 @@ function logicEngine() {
         .sort((a, b) => a.humedad - b.humedad);
 
     if (needyZones.length === 0) {
+        console.log("Todas las zonas OK. No se necesita riego.");
         appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
         return;
     }
@@ -511,7 +520,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     update(zoneRef, { comando: "REGAR", verificandoRiego: true });
                     logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
                 }
-                // Limpiar para que no se vuelva a ejecutar
                 appState.nextIrrigation.zoneId = null;
             }
         }
