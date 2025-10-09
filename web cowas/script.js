@@ -1,4 +1,4 @@
-// prueba uno
+// --- IMPORTACIÓN DE LIBRERÍAS DE FIREBASE ---
 import { initializeApp } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-app.js";
 import { getDatabase, ref, onValue, set, update, push, remove } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-database.js";
 
@@ -427,6 +427,11 @@ function initEventListeners() {
 function logicEngine() {
     if (appState.isSystemPaused || appState.zones.length === 0) {
         appState.nextIrrigation = { zoneId: null, reason: 'Sistema en pausa o sin zonas.', status: 'paused' };
+        return;
+    }
+    
+    // Si ya hay un riego programado (ej. emergencia), no lo sobreescribas.
+    if (appState.nextIrrigation.zoneId && appState.nextIrrigation.countdownSeconds > 0) {
         return;
     }
 
