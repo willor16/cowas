@@ -74,6 +74,38 @@ const DOMElements = {
 
 let humidityChart = null, savingsChart = null;
 
+// Funciones para guardar y cargar el estado del temporizador
+function saveNextIrrigationState() {
+    if (appState.nextIrrigation.zoneId && appState.nextIrrigation.countdownSeconds > 0) {
+        const stateToSave = {
+            ...appState.nextIrrigation,
+            endTime: Date.now() + appState.nextIrrigation.countdownSeconds * 1000
+        };
+        localStorage.setItem('nextIrrigationState', JSON.stringify(stateToSave));
+    } else {
+        localStorage.removeItem('nextIrrigationState');
+    }
+}
+
+function loadNextIrrigationState() {
+    const savedState = localStorage.getItem('nextIrrigationState');
+    if (savedState) {
+        const parsedState = JSON.parse(savedState);
+        const remainingSeconds = Math.round((parsedState.endTime - Date.now()) / 1000);
+
+        if (remainingSeconds > 0) {
+            appState.nextIrrigation = {
+                ...parsedState,
+                countdownSeconds: remainingSeconds
+            };
+            logActivity('clock', 'Temporizador de riego recuperado de la sesión anterior.');
+        } else {
+            localStorage.removeItem('nextIrrigationState');
+        }
+    }
+}
+
+
 // --- FUNCIONES DE RENDERIZADO ---
 function createZoneCardHTML(zone) {
     let currentStatus = zone.status || 'ok';
@@ -167,6 +199,7 @@ function renderNextIrrigation() {
     document.getElementById('skip-irrigation-btn').addEventListener('click', () => {
         logActivity('skip-forward', `Riego de '${zone.name}' omitido por el usuario.`);
         appState.nextIrrigation = { zoneId: null, reason: 'Riego omitido.', status: 'ok' };
+        saveNextIrrigationState();
         renderAll();
     });
     lucide.createIcons();
@@ -205,35 +238,29 @@ function renderAll() {
 
 // --- LÓGICA DE CONEXIÓN Y AUTODIAGNÓSTICO ---
 function connectToFirebase() {
-    const TIEMPO_VERIFICACION_MS = 60000; // 1 minuto en milisegundos
+    const TIEMPO_VERIFICACION_MS = 60000;
 
     const zonesRef = ref(database, 'zonas/');
     onValue(zonesRef, (snapshot) => {
         const data = snapshot.val();
         if (data) {
             const previousZones = [...appState.zones];
-            appState.zones = Object.keys(data).map(key => ({
-                id: key,
-                name: data[key].nombre,
-                plantProfile: data[key].perfilPlanta,
-                ...data[key]
-            }));
+            appState.zones = Object.keys(data).map(key => ({ id: key, name: data[key].nombre, plantProfile: data[key].perfilPlanta, ...data[key] }));
 
             appState.zones.forEach(currentZone => {
                 const prevZone = previousZones.find(p => p.id === currentZone.id);
-
-                if (prevZone && prevZone.verificandoRiego && currentZone.comando !== "REGAR") {
+                
+                if (prevZone && prevZone.verificandoRiego && !currentZone.verificandoRiego) {
                     const humidityBefore = prevZone.humedad;
                     const zoneRef = ref(database, `zonas/${currentZone.id}`);
 
                     logActivity('hourglass', `Riego en '${currentZone.name}' finalizado. Verificando absorción en ${TIEMPO_VERIFICACION_MS / 60000} minuto(s).`);
-
+                    
                     setTimeout(() => {
                         const latestZoneState = appState.zones.find(z => z.id === currentZone.id);
                         if (!latestZoneState) return;
 
                         const humidityAfter = latestZoneState.humedad;
-                        logActivity('search', `Verificando '${currentZone.name}'. Humedad antes: ${humidityBefore}%, después: ${humidityAfter}%.`);
 
                         if (humidityAfter <= humidityBefore + 5) {
                             const newFailureCount = (latestZoneState.contadorFallos || 0) + 1;
@@ -250,8 +277,6 @@ function connectToFirebase() {
                             logActivity('check-circle-2', `Riego exitoso en '${currentZone.name}'. Humedad recuperada.`);
                         }
                     }, TIEMPO_VERIFICACION_MS);
-
-                    update(zoneRef, { verificandoRiego: false });
                 }
             });
 
@@ -260,7 +285,6 @@ function connectToFirebase() {
             }
         } else {
             appState.zones = [];
-            logActivity('alert-triangle', 'No hay zonas en la base de datos.');
         }
 
         logicEngine();
@@ -286,8 +310,8 @@ function addEventListenersToCards() {
                 setTimeout(() => {
                     const latestZoneState = appState.zones.find(z => z.id === zoneId);
                     if (latestZoneState && latestZoneState.comando === "REGAR") {
-                        logActivity('alert-triangle', `Dispositivo de '${zone.name}' no respondió.`);
-                        update(zoneRef, { comando: "NINGUNO" });
+                        logActivity('alert-triangle', `Dispositivo de '${zone.name}' no respondió. Reseteando comando.`);
+                        update(zoneRef, { comando: "NINGUNO", verificandoRiego: false });
                     }
                 }, 30000);
             }
@@ -309,51 +333,15 @@ function addEventListenersToCards() {
             }
         });
     });
-
-    DOMElements.zonesContainer.querySelectorAll('.stats-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const zoneId = e.currentTarget.dataset.zoneId;
-            const zone = appState.zones.find(z => z.id === zoneId);
-            if(zone) {
-                document.getElementById('stats-modal-title').textContent = `Estadísticas de: ${zone.name}`;
-                renderCharts(zone);
-                DOMElements.statsModal.classList.remove('hidden');
-            }
-        });
-    });
-
-    DOMElements.zonesContainer.querySelectorAll('.delete-zone-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const zoneId = e.currentTarget.dataset.zoneId;
-            appState.ui.zoneToDeleteId = zoneId;
-            DOMElements.deleteConfirmModal.classList.remove('hidden');
-            lucide.createIcons();
-        });
-    });
 }
 
 function logActivity(icon, text) {
     appState.activityLog.unshift({ icon, text, time: "Ahora" });
-    if (appState.activityLog.length > 15) appState.activityLog.pop();
+    if (appState.activityLog.length > 20) appState.activityLog.pop();
     appState.activityLog.forEach((log, i) => { if (i > 0 && log.time.startsWith("Ahora")) log.time = "hace 1m"; });
     renderActivityLog();
 }
 
-function renderCharts(zone) {
-    const humidityCtx = document.getElementById('humidity-chart').getContext('2d');
-    if (humidityChart) humidityChart.destroy();
-    const hLabels = Array.from({ length: 16 }, (_, i) => `-${i * 3}h`).reverse();
-    const hData = Array.from({ length: 16 }, () => Math.floor(Math.random() * 50) + 30);
-    if(zone && zone.humedad) hData[15] = zone.humedad;
-    humidityChart = new Chart(humidityCtx, { type: 'line', data: { labels: hLabels, datasets: [{ label: 'Humedad %', data: hData, borderColor: '#22d3ee', backgroundColor: 'rgba(34, 211, 238, 0.1)', fill: true, tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#94a3b8' } }, x: { grid: { color: 'rgba(255, 255, 255, 0.05)' }, ticks: { color: '#94a3b8' } } } } });
-
-    const savingsCtx = document.getElementById('savings-chart').getContext('2d');
-    if (savingsChart) savingsChart.destroy();
-    const sLabels = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
-    const sIntelligent = Array.from({ length: 7 }, () => Math.floor(Math.random() * 40) + 10);
-    const sConventional = sIntelligent.map(usage => usage + Math.floor(Math.random() * 25) + 5);
-    savingsChart = new Chart(savingsCtx, { type: 'bar', data: { labels: sLabels, datasets: [{ label: 'Uso Inteligente (L)', data: sIntelligent, backgroundColor: '#22d3ee', borderRadius: 5 }, { label: 'Uso Convencional (L)', data: sConventional, backgroundColor: '#475569', borderRadius: 5 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: true, labels: { color: '#94a3b8' } } }, scales: { y: { grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#94a3b8' } }, x: { grid: { display: false }, ticks: { color: '#94a3b8' } } } } });
-}
 
 async function fetchWeatherData(location) {
     try {
@@ -367,11 +355,10 @@ async function fetchWeatherData(location) {
         appState.global.weather.condition = weatherCodeToString(data.current.weather_code);
         appState.global.weather.rainProbability = data.hourly.precipitation_probability[new Date().getHours()];
 
-        logicEngine();
     } catch (error) {
         console.error("Error fetching weather data:", error);
-        logActivity('alert-circle', `Error al actualizar datos del clima.`);
     } finally {
+        logicEngine();
         renderAll();
     }
 }
@@ -379,7 +366,6 @@ function weatherCodeToString(code) {
     const codes = { 0: 'Despejado', 1: 'Principalmente despejado', 2: 'Parcialmente nublado', 3: 'Nublado', 45: 'Niebla', 48: 'Niebla con escarcha', 51: 'Llovizna ligera', 53: 'Llovizna moderada', 55: 'Llovizna densa', 61: 'Lluvia ligera', 63: 'Lluvia moderada', 65: 'Lluvia fuerte', 80: 'Chubascos ligeros', 81: 'Chubascos moderados', 82: 'Chubascos violentos', 95: 'Tormenta', 96: 'Tormenta con granizo ligero', 99: 'Tormenta con granizo fuerte' };
     return codes[code] || 'Clima desconocido';
 }
-
 
 function initEventListeners() {
     document.getElementById('add-zone-btn').addEventListener('click', () => DOMElements.addZoneModal.classList.remove('hidden'));
@@ -396,7 +382,6 @@ function initEventListeners() {
         set(newZoneRef, {
             nombre: newZoneName,
             perfilPlanta: newPlantProfile,
-            // ✅ CAMBIO 1: La humedad inicial de una nueva zona ahora es 0.
             humedad: 0,
             comando: "NINGUNO",
             status: "ok",
@@ -411,114 +396,82 @@ function initEventListeners() {
             console.error(error);
         });
     });
-
-    document.getElementById('confirm-delete').addEventListener('click', () => {
-        if (appState.ui.zoneToDeleteId) {
-            const zoneRef = ref(database, `zonas/${appState.ui.zoneToDeleteId}`);
-            remove(zoneRef).then(() => {
-                logActivity('trash-2', `Zona eliminada.`);
-                DOMElements.deleteConfirmModal.classList.add('hidden');
-                appState.ui.zoneToDeleteId = null;
-            }).catch((error) => {
-                logActivity('alert-circle', `Error al eliminar zona.`);
-                console.error(error);
-            });
-        }
-    });
-    document.getElementById('cancel-delete').addEventListener('click', () => { DOMElements.deleteConfirmModal.classList.add('hidden'); appState.ui.zoneToDeleteId = null; });
-
-    document.getElementById('close-stats-modal').addEventListener('click', () => {
-        DOMElements.statsModal.classList.add('hidden');
-        if (humidityChart) humidityChart.destroy();
-        if (savingsChart) savingsChart.destroy();
-    });
-
-    DOMElements.systemModeToggle.addEventListener('change', (e) => {
-        appState.isSystemPaused = !e.target.checked;
-        DOMElements.systemModeText.textContent = appState.isSystemPaused ? 'Pausado' : 'Automático';
-        DOMElements.systemModeText.classList.toggle('text-red-400', appState.isSystemPaused);
-        DOMElements.systemModeText.classList.toggle('text-green-400', !appState.isSystemPaused);
-        logActivity('power', `Sistema en modo ${appState.isSystemPaused ? 'Pausa' : 'Automático'}.`);
-        logicEngine();
-        renderAll();
-    });
 }
 
 // --- MOTOR DE LÓGICA DE RIEGO INTELIGENTE ---
 function logicEngine() {
     if (appState.isSystemPaused || appState.zones.length === 0) {
         appState.nextIrrigation = { zoneId: null, reason: 'Sistema en pausa o sin zonas.', status: 'paused' };
+        saveNextIrrigationState();
         return;
     }
     
-    // ✅ CAMBIO 3: Cancela un riego de emergencia si la humedad se recupera.
+    // ✅ CORRECCIÓN FINAL: Lógica de cancelación del temporizador
     if (appState.nextIrrigation.zoneId && appState.nextIrrigation.reason.includes('Crítica')) {
         const scheduledZone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
         if (scheduledZone && scheduledZone.humedad > 10) {
             logActivity('check-circle', `Humedad en '${scheduledZone.name}' recuperada. Riego de emergencia cancelado.`);
             appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
+            saveNextIrrigationState(); // Guardar el estado cancelado
+            renderNextIrrigation(); // Actualizar la UI inmediatamente
         }
     }
 
     if (appState.nextIrrigation.countdownSeconds > 0) {
-        return; // Si ya hay un riego programado (y no fue cancelado arriba), no hagas nada más.
+        return;
     }
 
     // Nivel 1: Emergencia
-    // ✅ CAMBIO 2: No se programan riegos para zonas con error.
     const criticalZones = appState.zones.filter(z => z.humedad <= 10 && z.status !== 'error');
     if (criticalZones.length > 0) {
         const targetZone = criticalZones.sort((a, b) => a.humedad - b.humedad)[0];
-
         appState.nextIrrigation = {
             zoneId: targetZone.id,
-            countdownSeconds: 120, // 2 minutos
+            countdownSeconds: 120,
             reason: `¡Humedad Crítica! (${targetZone.humedad}%)`,
             status: 'scheduled'
         };
+        saveNextIrrigationState();
         renderNextIrrigation();
         return;
     }
 
     // Nivel 2: Riego Normal Programado
-    const needyZones = appState.zones
-        .filter(z => z.status !== 'error' && z.humedad < 40)
-        .sort((a, b) => a.humedad - b.humedad);
-
+    const needyZones = appState.zones.filter(z => z.status !== 'error' && z.humedad < 40).sort((a, b) => a.humedad - b.humedad);
     if (needyZones.length === 0) {
         appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
+        saveNextIrrigationState();
         return;
     }
     const targetZone = needyZones[0];
 
     if (appState.global.weather.rainProbability > 60 && targetZone.humedad > 20) {
         appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido.', status: 'rain_pause' };
+        saveNextIrrigationState();
         return;
     }
 
     const now = new Date();
     const nextWateringTime = new Date();
     nextWateringTime.setHours(5, 0, 0, 0);
-
     if (now.getHours() >= 5) {
         nextWateringTime.setDate(now.getDate() + 1);
     }
-
     const countdownSeconds = Math.round((nextWateringTime - now) / 1000);
-
     appState.nextIrrigation = {
         zoneId: targetZone.id,
         countdownSeconds: countdownSeconds,
         reason: `Humedad baja (${targetZone.humedad}%)`,
         status: 'scheduled'
     };
+    saveNextIrrigationState();
 }
 
 // --- INICIALIZACIÓN ---
 document.addEventListener('DOMContentLoaded', () => {
+    loadNextIrrigationState();
     initEventListeners();
     renderAll();
-
     try {
         connectToFirebase();
     } catch(e) {
@@ -526,17 +479,14 @@ document.addEventListener('DOMContentLoaded', () => {
         logActivity('alert-triangle', 'Error de configuración de Firebase.');
     }
 
-    // Countdown y Riego Automático
     setInterval(() => {
         if (appState.nextIrrigation.countdownSeconds > 0 && !appState.isSystemPaused) {
             appState.nextIrrigation.countdownSeconds--;
-
             if (appState.nextIrrigation.countdownSeconds <= 0) {
                 const targetZoneId = appState.nextIrrigation.zoneId;
                 const zone = appState.zones.find(z => z.id === targetZoneId);
                 
                 if (zone) {
-                    // ✅ CAMBIO 2: Se verifica el estado de la bomba antes de iniciar el riego.
                     if (zone.status === 'error') {
                         logActivity('x-circle', `Riego omitido en '${zone.name}' porque está fuera de servicio.`);
                     } else {
@@ -545,7 +495,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
                     }
                 }
-                appState.nextIrrigation.zoneId = null; // Limpiar la tarea, ya sea que se ejecutó o se omitió
+                appState.nextIrrigation = { zoneId: null, reason: 'Completado.', status: 'ok' };
+                saveNextIrrigationState();
             }
         }
         renderNextIrrigation();
@@ -561,16 +512,4 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     setInterval(updateClock, 1000);
     updateClock();
-
-    const canvas = document.getElementById('background-canvas'); const ctx = canvas.getContext('2d');
-    let particlesArray;
-    function setupCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
-    setupCanvas();
-    class Particle { constructor() { this.x = Math.random() * canvas.width; this.y = Math.random() * canvas.height; this.size = Math.random() * 2 + 1; this.speedX = Math.random() * 0.4 - 0.2; this.speedY = Math.random() * 0.4 - 0.2; } update() { if (this.x > canvas.width || this.x < 0) this.speedX = -this.speedX; if (this.y > canvas.height || this.y < 0) this.speedY = -this.speedY; this.x += this.speedX; this.y += this.speedY; } draw() { ctx.fillStyle = 'rgba(56, 189, 248, 0.2)'; ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill(); } }
-    function initParticles() { particlesArray = []; let num = (canvas.height * canvas.width) / 9000; for (let i = 0; i < num; i++) particlesArray.push(new Particle()); }
-    initParticles();
-    function connectParticles() { for (let a = 0; a < particlesArray.length; a++) { for (let b = a; b < particlesArray.length; b++) { let dist = ((particlesArray[a].x - particlesArray[b].x) ** 2) + ((particlesArray[a].y - particlesArray[b].y) ** 2); if (dist < (canvas.width / 7) * (canvas.height / 7)) { let opacity = 1 - (dist / 20000); ctx.strokeStyle = `rgba(56, 189, 248, ${opacity * 0.1})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(particlesArray[a].x, particlesArray[a].y); ctx.lineTo(particlesArray[b].x, particlesArray[b].y); ctx.stroke(); } } } }
-    function animate() { ctx.clearRect(0, 0, canvas.width, canvas.height); particlesArray.forEach(p => { p.update(); p.draw(); }); connectParticles(); requestAnimationFrame(animate); }
-    animate();
-    window.addEventListener('resize', () => { setupCanvas(); initParticles(); });
 });
