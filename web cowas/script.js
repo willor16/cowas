@@ -205,7 +205,6 @@ function renderAll() {
 
 // --- LÓGICA DE CONEXIÓN Y AUTODIAGNÓSTICO ---
 function connectToFirebase() {
-    // El tiempo de espera para verificar la humedad después de un riego
     const TIEMPO_VERIFICACION_MS = 60000; // 1 minuto en milisegundos
 
     const zonesRef = ref(database, 'zonas/');
@@ -397,7 +396,8 @@ function initEventListeners() {
         set(newZoneRef, {
             nombre: newZoneName,
             perfilPlanta: newPlantProfile,
-            humedad: 50,
+            // ✅ CAMBIO 1: La humedad inicial de una nueva zona ahora es 0.
+            humedad: 0,
             comando: "NINGUNO",
             status: "ok",
             contadorFallos: 0,
@@ -450,13 +450,23 @@ function logicEngine() {
         appState.nextIrrigation = { zoneId: null, reason: 'Sistema en pausa o sin zonas.', status: 'paused' };
         return;
     }
+    
+    // ✅ CAMBIO 3: Cancela un riego de emergencia si la humedad se recupera.
+    if (appState.nextIrrigation.zoneId && appState.nextIrrigation.reason.includes('Crítica')) {
+        const scheduledZone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
+        if (scheduledZone && scheduledZone.humedad > 10) {
+            logActivity('check-circle', `Humedad en '${scheduledZone.name}' recuperada. Riego de emergencia cancelado.`);
+            appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
+        }
+    }
 
-    if (appState.nextIrrigation.zoneId && appState.nextIrrigation.countdownSeconds > 0) {
-        return;
+    if (appState.nextIrrigation.countdownSeconds > 0) {
+        return; // Si ya hay un riego programado (y no fue cancelado arriba), no hagas nada más.
     }
 
     // Nivel 1: Emergencia
-    const criticalZones = appState.zones.filter(z => z.humedad <= 10);
+    // ✅ CAMBIO 2: No se programan riegos para zonas con error.
+    const criticalZones = appState.zones.filter(z => z.humedad <= 10 && z.status !== 'error');
     if (criticalZones.length > 0) {
         const targetZone = criticalZones.sort((a, b) => a.humedad - b.humedad)[0];
 
@@ -466,7 +476,6 @@ function logicEngine() {
             reason: `¡Humedad Crítica! (${targetZone.humedad}%)`,
             status: 'scheduled'
         };
-
         renderNextIrrigation();
         return;
     }
@@ -525,15 +534,20 @@ document.addEventListener('DOMContentLoaded', () => {
             if (appState.nextIrrigation.countdownSeconds <= 0) {
                 const targetZoneId = appState.nextIrrigation.zoneId;
                 const zone = appState.zones.find(z => z.id === targetZoneId);
+                
                 if (zone) {
-                    const zoneRef = ref(database, `zonas/${targetZoneId}`);
-                    update(zoneRef, { comando: "REGAR", verificandoRiego: true });
-                    logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
+                    // ✅ CAMBIO 2: Se verifica el estado de la bomba antes de iniciar el riego.
+                    if (zone.status === 'error') {
+                        logActivity('x-circle', `Riego omitido en '${zone.name}' porque está fuera de servicio.`);
+                    } else {
+                        const zoneRef = ref(database, `zonas/${targetZoneId}`);
+                        update(zoneRef, { comando: "REGAR", verificandoRiego: true });
+                        logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
+                    }
                 }
-                appState.nextIrrigation.zoneId = null;
+                appState.nextIrrigation.zoneId = null; // Limpiar la tarea, ya sea que se ejecutó o se omitió
             }
         }
-        // Llamamos a renderNextIrrigation siempre para mantener el reloj actualizado
         renderNextIrrigation();
     }, 1000);
 
