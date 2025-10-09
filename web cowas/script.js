@@ -321,13 +321,12 @@ function logActivity(icon, text) {
     renderActivityLog();
 }
 
-// CORRECCIÓN: Se restaura la función renderCharts
 function renderCharts(zone) {
     const humidityCtx = document.getElementById('humidity-chart').getContext('2d');
     if (humidityChart) humidityChart.destroy();
     const hLabels = Array.from({ length: 16 }, (_, i) => `-${i * 3}h`).reverse();
     const hData = Array.from({ length: 16 }, () => Math.floor(Math.random() * 50) + 30);
-    hData[15] = zone.humedad;
+    if(zone && zone.humedad) hData[15] = zone.humedad;
     humidityChart = new Chart(humidityCtx, { type: 'line', data: { labels: hLabels, datasets: [{ label: 'Humedad %', data: hData, borderColor: '#22d3ee', backgroundColor: 'rgba(34, 211, 238, 0.1)', fill: true, tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#94a3b8' } }, x: { grid: { color: 'rgba(255, 255, 255, 0.05)' }, ticks: { color: '#94a3b8' } } } } });
 
     const savingsCtx = document.getElementById('savings-chart').getContext('2d');
@@ -429,7 +428,6 @@ function initEventListeners() {
 function logicEngine() {
     if (appState.isSystemPaused || appState.zones.length === 0) {
         appState.nextIrrigation = { zoneId: null, reason: 'Sistema en pausa o sin zonas.', status: 'paused' };
-        renderNextIrrigation();
         return;
     }
 
@@ -443,52 +441,41 @@ function logicEngine() {
             reason: `¡Humedad Crítica! (${targetZone.humedad}%)`,
             status: 'scheduled'
         };
-        // No salimos, permitimos que el countdown se active abajo
-    } else {
-        // Nivel 2: Riego Normal Programado
-        const needyZones = appState.zones
-            .filter(z => z.status !== 'error' && z.humedad < 40)
-            .sort((a, b) => a.humedad - b.humedad);
-
-        if (needyZones.length === 0) {
-            appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
-            renderNextIrrigation();
-            return;
-        }
-        const targetZone = needyZones[0];
-
-        if (appState.global.weather.rainProbability > 60) {
-            appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido.', status: 'rain_pause' };
-            renderNextIrrigation();
-            return;
-        }
-
-        const now = new Date();
-        const nextWateringTime = new Date();
-        nextWateringTime.setHours(5, 0, 0, 0);
-
-        if (now.getHours() >= 5) {
-            nextWateringTime.setDate(now.getDate() + 1);
-        }
-
-        const countdownSeconds = Math.round((nextWateringTime - now) / 1000);
-
-        appState.nextIrrigation = {
-            zoneId: targetZone.id,
-            countdownSeconds: countdownSeconds,
-            reason: `Humedad baja (${targetZone.humedad}%)`,
-            status: 'scheduled'
-        };
+        return; // Salimos para no sobreescribir con la lógica normal
     }
-    
-    // Lógica para enviar la orden de riego cuando el countdown llega a cero
-    if (appState.nextIrrigation.zoneId && appState.nextIrrigation.countdownSeconds <= 1 && appState.nextIrrigation.countdownSeconds >= 0) {
-        const zoneRef = ref(database, `zonas/${appState.nextIrrigation.zoneId}`);
-        update(zoneRef, { comando: "REGAR", verificandoRiego: true });
-        logActivity('play-circle', `Riego automático iniciado en '${appState.nextIrrigation.zoneId}'.`);
+
+    // Nivel 2: Riego Normal Programado
+    const needyZones = appState.zones
+        .filter(z => z.status !== 'error' && z.humedad < 40)
+        .sort((a, b) => a.humedad - b.humedad);
+
+    if (needyZones.length === 0) {
+        appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
+        return;
     }
-    
-    renderNextIrrigation();
+    const targetZone = needyZones[0];
+
+    if (appState.global.weather.rainProbability > 60 && targetZone.humedad > 20) {
+        appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido.', status: 'rain_pause' };
+        return;
+    }
+
+    const now = new Date();
+    const nextWateringTime = new Date();
+    nextWateringTime.setHours(5, 0, 0, 0);
+
+    if (now.getHours() >= 5) {
+        nextWateringTime.setDate(now.getDate() + 1);
+    }
+
+    const countdownSeconds = Math.round((nextWateringTime - now) / 1000);
+
+    appState.nextIrrigation = {
+        zoneId: targetZone.id,
+        countdownSeconds: countdownSeconds,
+        reason: `Humedad baja (${targetZone.humedad}%)`,
+        status: 'scheduled'
+    };
 }
 
 // --- INICIALIZACIÓN ---
@@ -502,12 +489,23 @@ document.addEventListener('DOMContentLoaded', () => {
         console.error("Error al inicializar Firebase:", e);
         logActivity('alert-triangle', 'Error de configuración de Firebase.');
     }
-    
+
+    // Countdown y Riego Automático
     setInterval(() => {
         if (appState.nextIrrigation.countdownSeconds > 0 && !appState.isSystemPaused) {
             appState.nextIrrigation.countdownSeconds--;
-            renderNextIrrigation(); // Actualizar el countdown visualmente
+            
+            if (appState.nextIrrigation.countdownSeconds === 0) {
+                const targetZoneId = appState.nextIrrigation.zoneId;
+                const zone = appState.zones.find(z => z.id === targetZoneId);
+                if (zone) {
+                    const zoneRef = ref(database, `zonas/${targetZoneId}`);
+                    update(zoneRef, { comando: "REGAR", verificandoRiego: true });
+                    logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
+                }
+            }
         }
+        renderNextIrrigation();
     }, 1000);
     
     fetchWeatherData(appState.global.location);
