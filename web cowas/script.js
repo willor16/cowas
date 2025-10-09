@@ -271,8 +271,7 @@ function addEventListenersToCards() {
                 setTimeout(() => {
                     const latestZoneState = appState.zones.find(z => z.id === zoneId);
                     if (latestZoneState && latestZoneState.comando === "REGAR") {
-                        console.warn(`Timeout de riego para ${zone.name}. El ESP no respondió.`);
-                        logActivity('alert-triangle', `Dispositivo de '${zone.name}' no respondió a tiempo.`);
+                        logActivity('alert-triangle', `Dispositivo de '${zone.name}' no respondió.`);
                         update(zoneRef, { comando: "NINGUNO" });
                     }
                 }, 30000);
@@ -441,7 +440,7 @@ function logicEngine() {
             reason: `¡Humedad Crítica! (${targetZone.humedad}%)`,
             status: 'scheduled'
         };
-        return; // Salimos para no sobreescribir con la lógica normal
+        return;
     }
 
     // Nivel 2: Riego Normal Programado
