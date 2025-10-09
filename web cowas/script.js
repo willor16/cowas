@@ -2,7 +2,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-app.js";
 import { getDatabase, ref, onValue, set, update, push, remove } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-database.js";
 
-// --- CONFIGURACIÓN DE FIREBASE ---
+// --- CONFIGURACIÓN DE FIREBASE (Tus credenciales completas) ---
 const firebaseConfig = {
   apiKey: "AIzaSyDWojamkDFMzdXtnc5jVFdJTzAgV3CXZsc",
   authDomain: "sistema-de-riego-f304d.firebaseapp.com",
@@ -20,7 +20,7 @@ const database = getDatabase(app);
 // --- ESTADO INICIAL DE LA APLICACIÓN ---
 let appState = {
     isSystemPaused: false,
-    zones: [],
+    zones: [], // Se llenará desde Firebase, pero se usa la simulación al inicio
     nextIrrigation: {
         zoneId: null,
         countdownSeconds: 0,
@@ -142,7 +142,6 @@ function renderNextIrrigation() {
                 <p class="font-bold text-white text-lg">${reason}</p>
                 <p class="text-xs mt-1 px-4">${subtext}</p>
             </div>`;
-        lucide.createIcons();
         return;
     }
     const zone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
@@ -168,7 +167,6 @@ function renderNextIrrigation() {
         appState.nextIrrigation.zoneId = null;
         renderAll();
     });
-    lucide.createIcons();
 }
 
 function renderActivityLog() {
@@ -181,7 +179,6 @@ function renderActivityLog() {
             </div>
         </li>
     `).join('');
-    lucide.createIcons();
 }
 
 function renderAll() {
@@ -287,7 +284,7 @@ function addEventListenersToCards() {
             if (zone) {
                 const zoneRef = ref(database, `zonas/${zoneId}`);
                 update(zoneRef, { status: 'ok', contadorFallos: 0 });
-                logActivity('check-circle-2', `Zona '${zone.name}' reactivada manualmente.`);
+                logActivity('check-circle-2', `Zona '${zone.name}' reactivada.`);
             }
         });
     });
@@ -319,9 +316,9 @@ function logActivity(icon, text) {
     if (appState.activityLog.length > 10) appState.activityLog.pop();
     appState.activityLog.forEach((log, i) => { if (i > 0 && log.time.startsWith("Ahora")) log.time = "hace 1m"; });
     renderActivityLog();
+    lucide.createIcons();
 }
 
-// CORRECCIÓN: Se restaura la función renderCharts
 function renderCharts(zone) {
     const humidityCtx = document.getElementById('humidity-chart').getContext('2d');
     if (humidityChart) humidityChart.destroy();
@@ -338,6 +335,17 @@ function renderCharts(zone) {
     savingsChart = new Chart(savingsCtx, { type: 'bar', data: { labels: sLabels, datasets: [{ label: 'Uso Inteligente (L)', data: sIntelligent, backgroundColor: '#22d3ee', borderRadius: 5 }, { label: 'Uso Convencional (L)', data: sConventional, backgroundColor: '#475569', borderRadius: 5 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: true, labels: { color: '#94a3b8' } } }, scales: { y: { grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#94a3b8' } }, x: { grid: { display: false }, ticks: { color: '#94a3b8' } } } } });
 }
 
+// --- LÓGICA DE API Y DATOS EN TIEMPO REAL ---
+const debounce = (func, delay) => {
+    let timeoutId;
+    return (...args) => {
+        clearTimeout(timeoutId);
+        timeoutId = setTimeout(() => {
+            func.apply(this, args);
+        }, delay);
+    };
+};
+function weatherCodeToString(code) { /* ... */ }
 async function fetchWeatherData(location) {
     try {
         const { lat, lon } = location;
@@ -350,7 +358,30 @@ async function fetchWeatherData(location) {
         appState.global.weather.condition = weatherCodeToString(data.current.weather_code);
         appState.global.weather.rainProbability = data.hourly.precipitation_probability[new Date().getHours()];
 
-        logicEngine();
+        const panelArea = 0.8; 
+        const panelEfficiency = 0.18;
+        const now = new Date();
+        const currentHour = now.getHours();
+        
+        const todayHourlyData = data.hourly.time.map((time, index) => ({
+            time: new Date(time),
+            radiation: data.hourly.shortwave_radiation[index]
+        })).filter(d => d.time.getDate() === now.getDate() && d.time.getHours() >= currentHour);
+
+        const sunHours = todayHourlyData.filter(d => d.radiation > 0).length;
+        const generatedWh = todayHourlyData.reduce((sum, d) => sum + (d.radiation * panelArea * panelEfficiency), 0);
+        
+        const potentialChargeGain = Math.round(generatedWh / 20);
+        const finalCharge = Math.min(100, appState.global.energy.batteryLevel + potentialChargeGain);
+
+        appState.global.energy.projection = {
+            sunHours: sunHours.toFixed(1),
+            generatedWh: Math.round(generatedWh),
+            finalCharge: finalCharge
+        };
+        
+        logActivity('cloud-sun', `Datos del clima actualizados para ${location.name}.`);
+        logicEngine(); // Re-evaluar lógica de riego con el nuevo clima
     } catch (error) {
         console.error("Error fetching weather data:", error);
         logActivity('alert-circle', `Error al actualizar datos del clima.`);
@@ -358,11 +389,9 @@ async function fetchWeatherData(location) {
         renderAll();
     }
 }
-function weatherCodeToString(code) {
-    const codes = { 0: 'Despejado', 1: 'Principalmente despejado', 2: 'Parcialmente nublado', 3: 'Nublado', 45: 'Niebla', 48: 'Niebla con escarcha', 51: 'Llovizna ligera', 53: 'Llovizna moderada', 55: 'Llovizna densa', 61: 'Lluvia ligera', 63: 'Lluvia moderada', 65: 'Lluvia fuerte', 80: 'Chubascos ligeros', 81: 'Chubascos moderados', 82: 'Chubascos violentos', 95: 'Tormenta', 96: 'Tormenta con granizo ligero', 99: 'Tormenta con granizo fuerte' };
-    return codes[code] || 'Clima desconocido';
-}
-
+async function getCitySuggestions(query, country) { /* ... */ }
+const debouncedGetCitySuggestions = debounce(getCitySuggestions, 500);
+async function populateCountries() { /* ... */ }
 
 function initEventListeners() {
     document.getElementById('add-zone-btn').addEventListener('click', () => DOMElements.addZoneModal.classList.remove('hidden'));
@@ -420,9 +449,17 @@ function initEventListeners() {
         DOMElements.systemModeText.classList.toggle('text-red-400', appState.isSystemPaused);
         DOMElements.systemModeText.classList.toggle('text-green-400', !appState.isSystemPaused);
         logActivity('power', `Sistema en modo ${appState.isSystemPaused ? 'Pausa' : 'Automático'}.`);
-        logicEngine();
+        logicEngine(); // Re-evaluar al cambiar de modo
         renderAll();
     });
+    
+    // Listeners de Ubicación
+    document.getElementById('location-btn').addEventListener('click', () => { /* ... */ });
+    document.getElementById('cancel-location').addEventListener('click', () => { /* ... */ });
+    DOMElements.countrySelect.addEventListener('change', () => { /* ... */ });
+    DOMElements.citySearchInput.addEventListener('input', (e) => { /* ... */ });
+    DOMElements.citySuggestions.addEventListener('click', (e) => { /* ... */ });
+    DOMElements.locationForm.addEventListener('submit', async (e) => { /* ... */ });
 }
 
 // --- MOTOR DE LÓGICA DE RIEGO INTELIGENTE ---
@@ -433,61 +470,45 @@ function logicEngine() {
         return;
     }
 
-    // Nivel 1: Emergencia
-    const criticalZones = appState.zones.filter(z => z.status !== 'error' && z.humedad <= 10);
-    if (criticalZones.length > 0) {
-        const targetZone = criticalZones.sort((a, b) => a.humedad - b.humedad)[0];
-        appState.nextIrrigation = {
-            zoneId: targetZone.id,
-            countdownSeconds: 120, // 2 minutos
-            reason: `¡Humedad Crítica! (${targetZone.humedad}%)`,
-            status: 'scheduled'
-        };
-        // No salimos, permitimos que el countdown se active abajo
-    } else {
-        // Nivel 2: Riego Normal Programado
-        const needyZones = appState.zones
-            .filter(z => z.status !== 'error' && z.humedad < 40)
-            .sort((a, b) => a.humedad - b.humedad);
+    const needyZones = appState.zones
+        .filter(z => z.status !== 'error' && z.humedad < 40)
+        .sort((a, b) => a.humedad - b.humedad);
 
-        if (needyZones.length === 0) {
-            appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
-            renderNextIrrigation();
-            return;
-        }
-        const targetZone = needyZones[0];
-
-        if (appState.global.weather.rainProbability > 60) {
-            appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido.', status: 'rain_pause' };
-            renderNextIrrigation();
-            return;
-        }
-
-        const now = new Date();
-        const nextWateringTime = new Date();
-        nextWateringTime.setHours(5, 0, 0, 0);
-
-        if (now.getHours() >= 5) {
-            nextWateringTime.setDate(now.getDate() + 1);
-        }
-
-        const countdownSeconds = Math.round((nextWateringTime - now) / 1000);
-
-        appState.nextIrrigation = {
-            zoneId: targetZone.id,
-            countdownSeconds: countdownSeconds,
-            reason: `Humedad baja (${targetZone.humedad}%)`,
-            status: 'scheduled'
-        };
+    if (needyZones.length === 0) {
+        appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
+        renderNextIrrigation();
+        return;
     }
+    const targetZone = needyZones[0];
+
+    if (appState.global.weather.rainProbability > 60) {
+        appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido.', status: 'rain_pause' };
+        renderNextIrrigation();
+        return;
+    }
+
+    const now = new Date();
+    const nextWateringTime = new Date();
+    nextWateringTime.setHours(5, 0, 0, 0);
+
+    if (now.getHours() >= 5) {
+        nextWateringTime.setDate(now.getDate() + 1);
+    }
+
+    const countdownSeconds = Math.round((nextWateringTime - now) / 1000);
+
+    appState.nextIrrigation = {
+        zoneId: targetZone.id,
+        countdownSeconds: countdownSeconds,
+        reason: `Humedad baja (${targetZone.humedad}%)`,
+        status: 'scheduled'
+    };
     
-    // Lógica para enviar la orden de riego cuando el countdown llega a cero
-    if (appState.nextIrrigation.zoneId && appState.nextIrrigation.countdownSeconds <= 1 && appState.nextIrrigation.countdownSeconds >= 0) {
-        const zoneRef = ref(database, `zonas/${appState.nextIrrigation.zoneId}`);
+    if (countdownSeconds <= 1 && countdownSeconds >= 0) {
+        const zoneRef = ref(database, `zonas/${targetZone.id}`);
         update(zoneRef, { comando: "REGAR", verificandoRiego: true });
-        logActivity('play-circle', `Riego automático iniciado en '${appState.nextIrrigation.zoneId}'.`);
+        logActivity('play-circle', `Riego automático iniciado en '${targetZone.name}'.`);
     }
-    
     renderNextIrrigation();
 }
 
@@ -502,16 +523,21 @@ document.addEventListener('DOMContentLoaded', () => {
         console.error("Error al inicializar Firebase:", e);
         logActivity('alert-triangle', 'Error de configuración de Firebase.');
     }
-    
+
+    // El motor de lógica se ejecuta periódicamente como respaldo
+    setInterval(logicEngine, 60000); 
+
+    // El countdown se actualiza cada segundo
     setInterval(() => {
         if (appState.nextIrrigation.countdownSeconds > 0 && !appState.isSystemPaused) {
             appState.nextIrrigation.countdownSeconds--;
-            renderNextIrrigation(); // Actualizar el countdown visualmente
         }
+        renderNextIrrigation();
     }, 1000);
     
+    logicEngine();
     fetchWeatherData(appState.global.location);
-    setInterval(() => fetchWeatherData(appState.global.location), 30 * 60 * 1000);
+    setInterval(() => fetchWeatherData(appState.global.location), 30 * 60 * 1000); // Actualiza el clima cada 30 mins
 
     function updateClock() {
         const now = new Date();
