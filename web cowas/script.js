@@ -4,13 +4,13 @@ import { getDatabase, ref, onValue, set, update, push, remove } from "https://ww
 
 // --- CONFIGURACIÓN DE FIREBASE ---
 const firebaseConfig = {
-  apiKey: "AIzaSyDWojamkDFMzdXtnc5jVFdJTzAgV3CXZsc",
-  authDomain: "sistema-de-riego-f304d.firebaseapp.com",
-  databaseURL: "https://sistema-de-riego-f304d-default-rtdb.firebaseio.com",
-  projectId: "sistema-de-riego-f304d",
-  storageBucket: "sistema-de-riego-f304d.appspot.com",
-  messagingSenderId: "1068658591053",
-  appId: "1:1068658591053:web:78d82c1e7cc4637b312304"
+    apiKey: "AIzaSyDWojamkDFMzdXtnc5jVFdJTzAgV3CXZsc",
+    authDomain: "sistema-de-riego-f304d.firebaseapp.com",
+    databaseURL: "https://sistema-de-riego-f304d-default-rtdb.firebaseio.com",
+    projectId: "sistema-de-riego-f304d",
+    storageBucket: "sistema-de-riego-f304d.appspot.com",
+    messagingSenderId: "1068658591053",
+    appId: "1:1068658591053:web:78d82c1e7cc4637b312304"
 };
 
 // --- INICIALIZACIÓN DE FIREBASE ---
@@ -262,6 +262,7 @@ function addEventListenersToCards() {
     DOMElements.zonesContainer.querySelectorAll('.water-now-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
+            console.log(`Clic en "Regar Ahora" para la zona: ${zoneId}`); // DEBUG
             const zone = appState.zones.find(z => z.id === zoneId);
             if (zone) {
                 const zoneRef = ref(database, `zonas/${zoneId}`);
@@ -282,6 +283,7 @@ function addEventListenersToCards() {
     DOMElements.zonesContainer.querySelectorAll('.reactivate-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
+            console.log(`Clic en "Reactivar" para la zona: ${zoneId}`); // DEBUG
             const zone = appState.zones.find(z => z.id === zoneId);
             if (zone) {
                 const zoneRef = ref(database, `zonas/${zoneId}`);
@@ -436,7 +438,9 @@ function logicEngine() {
     }
 
     // Nivel 1: Emergencia
-    const criticalZones = appState.zones.filter(z => z.status !== 'error' && z.humedad <= 10);
+    // ✅ CORRECCIÓN APLICADA: Se eliminó "z.status !== 'error'" para que una zona
+    // fuera de servicio PUEDA recibir un riego de emergencia si su humedad es crítica.
+    const criticalZones = appState.zones.filter(z => z.humedad <= 10);
     if (criticalZones.length > 0) {
         const targetZone = criticalZones.sort((a, b) => a.humedad - b.humedad)[0];
         appState.nextIrrigation = {
@@ -537,4 +541,3 @@ document.addEventListener('DOMContentLoaded', () => {
     animate();
     window.addEventListener('resize', () => { setupCanvas(); initParticles(); });
 });
-
