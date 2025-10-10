@@ -25,7 +25,8 @@ let appState = {
         zoneId: null,
         countdownSeconds: 0,
         reason: 'Calculando...',
-        status: 'calculating'
+        status: 'calculating',
+        endTime: 0 
     },
     activityLog: [ { icon: 'wifi', text: "Inicializando conexión...", time: "Ahora" } ],
     global: {
@@ -38,19 +39,17 @@ let appState = {
         }
     },
     ui: {
-        zoneToDeleteId: null,
-        selectedLocation: null
+        zoneToDeleteId: null
     }
 };
 
 // --- MAPEO DE ESTADOS Y COLORES ---
 const statusMap = {
-    ok: { text: 'Suelo húmedo', icon: 'check-circle-2', gradient: 'linear-gradient(90deg, #22c55e, #16a34a)', colorHex: '#22c55e', cardClass: 'status-ok' },
-    needs_water: { text: 'Necesita riego', icon: 'alert-triangle', gradient: 'linear-gradient(90deg, #f97316, #ea580c)', colorHex: '#f97316', cardClass: 'status-needs-water' },
-    watering: { text: 'Regando ahora...', icon: 'cloud-drizzle', gradient: 'linear-gradient(90deg, #38bdf8, #0ea5e9)', colorHex: '#38bdf8', cardClass: 'status-watering' },
-    rain_pause: { text: 'Pausa por lluvia', icon: 'cloud-rain', gradient: 'linear-gradient(90deg, #64748b, #475569)', colorHex: '#64748b', cardClass: 'status-rain-pause' },
-    error: { text: '¡FUERA DE SERVICIO!', icon: 'shield-alert', gradient: 'linear-gradient(90deg, #ef4444, #dc2626)', colorHex: '#ef4444', cardClass: 'status-error' },
-    paused: { text: 'En Pausa', icon: 'pause-circle', gradient: 'linear-gradient(90deg, #64748b, #475569)', colorHex: '#64748b', cardClass: 'status-paused' }
+    ok: { text: 'Suelo húmedo', icon: 'check-circle-2', gradient: 'linear-gradient(90deg, #22c55e, #16a34a)' },
+    needs_water: { text: 'Necesita riego', icon: 'alert-triangle', gradient: 'linear-gradient(90deg, #f97316, #ea580c)' },
+    watering: { text: 'Regando ahora...', icon: 'cloud-drizzle', gradient: 'linear-gradient(90deg, #38bdf8, #0ea5e9)' },
+    error: { text: '¡FUERA DE SERVICIO!', icon: 'shield-alert', gradient: 'linear-gradient(90deg, #ef4444, #dc2626)' },
+    paused: { text: 'En Pausa', icon: 'pause-circle', gradient: 'linear-gradient(90deg, #64748b, #475569)' }
 };
 
 // --- ELEMENTOS DEL DOM ---
@@ -68,26 +67,23 @@ const DOMElements = {
 
 let humidityChart = null, savingsChart = null;
 
-// Funciones para guardar y cargar el estado del temporizador
+// --- FUNCIONES DE MANEJO DE ESTADO DEL TEMPORIZADOR ---
 function saveNextIrrigationState() {
     if (appState.nextIrrigation.zoneId && appState.nextIrrigation.countdownSeconds > 0) {
-        const stateToSave = {
-            ...appState.nextIrrigation,
-            endTime: Date.now() + appState.nextIrrigation.countdownSeconds * 1000
-        };
-        localStorage.setItem('nextIrrigationState', JSON.stringify(stateToSave));
+        appState.nextIrrigation.endTime = Date.now() + appState.nextIrrigation.countdownSeconds * 1000;
+        localStorage.setItem('nextIrrigationState', JSON.stringify(appState.nextIrrigation));
     } else {
         localStorage.removeItem('nextIrrigationState');
     }
 }
 
 function loadNextIrrigationState() {
-    const savedState = localStorage.getItem('nextIrrigationState');
-    if (savedState) {
-        const parsedState = JSON.parse(savedState);
-        const remainingSeconds = Math.round((parsedState.endTime - Date.now()) / 1000);
-        if (remainingSeconds > 0) {
-            appState.nextIrrigation = { ...parsedState, countdownSeconds: remainingSeconds };
+    const savedStateJSON = localStorage.getItem('nextIrrigationState');
+    if (savedStateJSON) {
+        const savedState = JSON.parse(savedStateJSON);
+        if (savedState.endTime > Date.now()) {
+            const remainingSeconds = Math.round((savedState.endTime - Date.now()) / 1000);
+            appState.nextIrrigation = { ...savedState, countdownSeconds: remainingSeconds };
             logActivity('clock', 'Temporizador de riego recuperado de la sesión anterior.');
         } else {
             localStorage.removeItem('nextIrrigationState');
@@ -95,37 +91,32 @@ function loadNextIrrigationState() {
     }
 }
 
-
 // --- FUNCIONES DE RENDERIZADO ---
 function createZoneCardHTML(zone) {
     let currentStatus = zone.status || 'ok';
-    if (zone.comando === "REGAR") {
-        currentStatus = 'watering';
-    } else if (zone.humedad < 40 && currentStatus !== 'error') {
-        currentStatus = 'needs_water';
-    } else if (zone.humedad > 85 && currentStatus !== 'error') {
-        currentStatus = 'rain_pause';
-    }
+    if (zone.comando === "REGAR") currentStatus = 'watering';
+    else if (zone.humedad < 40 && currentStatus !== 'error') currentStatus = 'needs_water';
 
     const statusInfo = appState.isSystemPaused ? statusMap.paused : statusMap[currentStatus];
     const zoneName = zone.name || `Zona`;
+    const colorHex = statusInfo.gradient.split(', ')[1];
 
     const actionButton = currentStatus === 'error'
         ? `<button class="reactivate-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-yellow-500 hover:bg-yellow-600" data-zone-id="${zone.id}"><i data-lucide="refresh-cw" class="w-5 h-5 mr-2"></i> Reactivar</button>`
-        : `<button class="water-now-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none" data-zone-id="${zone.id}" ${appState.isSystemPaused ? 'disabled' : ''}><i data-lucide="play" class="w-5 h-5 mr-2"></i> Regar Ahora</button>`;
+        : `<button class="water-now-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50" data-zone-id="${zone.id}" ${appState.isSystemPaused ? 'disabled' : ''}><i data-lucide="play" class="w-5 h-5 mr-2"></i> Regar Ahora</button>`;
 
     return `
-        <div class="glass-card ${statusInfo.cardClass}">
+        <div class="glass-card">
             <div class="card-top-bar" style="background: ${statusInfo.gradient};"></div>
             <div class="p-4 sm:p-6 flex flex-col justify-between gap-4 h-full">
                 <div>
                     <div class="flex justify-between items-start">
                         <h3 class="text-lg sm:text-xl font-bold text-white pr-2">${zoneName}</h3>
-                        <div class="status-icon-bg p-3 rounded-full" style="background-color: ${statusInfo.colorHex}20;">
-                            <i data-lucide="${statusInfo.icon}" class="w-6 h-6 sm:h-8 sm:w-8" style="color: ${statusInfo.colorHex};"></i>
+                        <div class="status-icon-bg p-3 rounded-full" style="background-color: ${colorHex}20;">
+                            <i data-lucide="${statusInfo.icon}" class="w-6 h-6 sm:h-8 sm:w-8" style="color: ${colorHex};"></i>
                         </div>
                     </div>
-                    <p class="text-sm text-slate-400 -mt-2">${zone.plantProfile || 'Perfil Desconocido'}</p>
+                    <p class="text-sm text-slate-400 -mt-2">${zone.perfilPlanta || 'Perfil Desconocido'}</p>
                     <div class="my-6 text-center">
                         <p class="text-base font-medium text-slate-300">${statusInfo.text}</p>
                         <p class="text-5xl font-extrabold text-white mt-2">${zone.humedad !== undefined ? zone.humedad : '--'}%</p>
@@ -136,7 +127,7 @@ function createZoneCardHTML(zone) {
                     ${actionButton}
                     <div class="flex gap-2">
                         <button class="stats-btn bg-slate-700 hover:bg-slate-600 text-slate-300 font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center" data-zone-id="${zone.id}"><i data-lucide="bar-chart-3" class="w-5 h-5 mr-2"></i> Gráficos</button>
-                        <button class="delete-zone-btn bg-red-900/50 hover:bg-red-900/80 text-red-400 p-2 rounded-lg transition-transform transform hover:scale-110" data-zone-id="${zone.id}"><i data-lucide="trash-2" class="w-5 h-5"></i></button>
+                        <button class="delete-zone-btn bg-red-900/50 hover:bg-red-900/80 text-red-400 p-2 rounded-lg" data-zone-id="${zone.id}"><i data-lucide="trash-2" class="w-5 h-5"></i></button>
                     </div>
                 </div>
             </div>
@@ -148,13 +139,9 @@ function renderNextIrrigation() {
         let reason = appState.isSystemPaused ? 'El riego automático está pausado.' : appState.nextIrrigation.reason;
         let icon = appState.isSystemPaused ? 'pause-circle' : 'check-circle-2';
         let subtext = 'El sistema está monitoreando activamente.';
-        if (appState.nextIrrigation.status === 'ok') subtext = 'El sistema no programará riegos hasta que la humedad baje del umbral (40%).';
+        if (appState.nextIrrigation.status === 'ok') subtext = 'Todas las zonas tienen humedad suficiente.';
         else if (appState.isSystemPaused) subtext = 'Activa el modo automático para reanudar la programación.';
-        else if (appState.nextIrrigation.status === 'rain_pause') {
-            icon = 'cloud-rain';
-            subtext = `El riego se pospone debido al pronóstico de lluvia (${appState.global.weather.rainProbability}%).`;
-        }
-
+        
         DOMElements.nextIrrigationContent.innerHTML = `
             <div class="text-center text-slate-400 py-8 flex flex-col items-center justify-center h-full">
                 <i data-lucide="${icon}" class="w-12 h-12 mx-auto mb-4 ${icon === 'check-circle-2' ? 'text-green-500' : ''}"></i>
@@ -184,7 +171,7 @@ function renderNextIrrigation() {
 
     document.getElementById('skip-irrigation-btn').addEventListener('click', () => {
         logActivity('skip-forward', `Riego de '${zone.name}' omitido por el usuario.`);
-        appState.nextIrrigation = { zoneId: null, reason: 'Riego omitido.', status: 'ok' };
+        appState.nextIrrigation = { zoneId: null, reason: 'Riego omitido.', status: 'ok', endTime: 0 };
         saveNextIrrigationState();
         renderAll();
     });
@@ -217,10 +204,8 @@ function renderAll() {
     } catch (error) {
         console.error("Error al actualizar los indicadores superiores:", error);
     }
-
     renderNextIrrigation();
     renderActivityLog();
-
     DOMElements.zonesContainer.innerHTML = appState.zones.map(createZoneCardHTML).join('');
     lucide.createIcons();
     addEventListenersToCards();
@@ -232,105 +217,80 @@ function connectToFirebase() {
 
     const zonesRef = ref(database, 'zonas/');
     onValue(zonesRef, (snapshot) => {
-        const data = snapshot.val();
-        if (data) {
-            const previousZones = [...appState.zones];
-            appState.zones = Object.keys(data).map(key => ({ id: key, name: data[key].nombre, plantProfile: data[key].perfilPlanta, ...data[key] }));
+        const data = snapshot.val() || {};
+        const previousZones = [...appState.zones];
+        appState.zones = Object.keys(data).map(key => ({ id: key, name: data[key].nombre, ...data[key] }));
 
-            appState.zones.forEach(currentZone => {
-                const prevZone = previousZones.find(p => p.id === currentZone.id);
-                if (prevZone && prevZone.verificandoRiego && !currentZone.verificandoRiego) {
-                    const humidityBefore = prevZone.humedad;
-                    const zoneRef = ref(database, `zonas/${currentZone.id}`);
-                    logActivity('hourglass', `Riego en '${currentZone.name}' finalizado. Verificando absorción en ${TIEMPO_VERIFICACION_MS / 60000} minuto(s).`);
-                    
-                    setTimeout(() => {
-                        const latestZoneState = appState.zones.find(z => z.id === currentZone.id);
-                        if (!latestZoneState) return;
-                        const humidityAfter = latestZoneState.humedad;
-                        if (humidityAfter <= humidityBefore + 5) {
-                            const newFailureCount = (latestZoneState.contadorFallos || 0) + 1;
-                            logActivity('alert-triangle', `Fallo de riego detectado en '${currentZone.name}'. Conteo: ${newFailureCount}.`);
-                            const updateData = (newFailureCount >= 2)
-                                ? { contadorFallos: newFailureCount, status: 'error' }
-                                : { contadorFallos: newFailureCount };
-                            if (newFailureCount >= 2) logActivity('shield-alert', `Zona '${currentZone.name}' desactivada por fallos recurrentes.`);
-                            update(zoneRef, updateData);
-                        } else {
-                            update(zoneRef, { contadorFallos: 0 });
-                            logActivity('check-circle-2', `Riego exitoso en '${currentZone.name}'. Humedad recuperada.`);
-                        }
-                    }, TIEMPO_VERIFICACION_MS);
-                }
-            });
+        appState.zones.forEach(currentZone => {
+            const prevZone = previousZones.find(p => p.id === currentZone.id);
+            if (prevZone && prevZone.comando === "REGAR" && currentZone.comando === "NINGUNO") {
+                const humidityBefore = prevZone.humedad;
+                const zoneRef = ref(database, `zonas/${currentZone.id}`);
+                
+                logActivity('hourglass', `Riego en '${currentZone.name}' finalizado. Verificando absorción en 1 minuto.`);
+                
+                setTimeout(() => {
+                    const latestZoneState = appState.zones.find(z => z.id === currentZone.id);
+                    if (!latestZoneState) return;
+                    const humidityAfter = latestZoneState.humedad;
 
-            if (appState.activityLog.length === 1 && appState.activityLog[0].text.startsWith("Inicializando")) {
-                logActivity('database', 'Conexión con Firebase exitosa.');
+                    if (humidityAfter <= humidityBefore + 5) {
+                        const newFailureCount = (latestZoneState.contadorFallos || 0) + 1;
+                        logActivity('alert-triangle', `Fallo de riego en '${currentZone.name}'. Conteo: ${newFailureCount}.`);
+                        const updateData = (newFailureCount >= 2) ? { contadorFallos: newFailureCount, status: 'error' } : { contadorFallos: newFailureCount };
+                        if (newFailureCount >= 2) logActivity('shield-alert', `Zona '${currentZone.name}' desactivada.`);
+                        update(zoneRef, updateData);
+                    } else {
+                        update(zoneRef, { contadorFallos: 0 });
+                        logActivity('check-circle-2', `Riego exitoso en '${currentZone.name}'.`);
+                    }
+                }, TIEMPO_VERIFICACION_MS);
             }
-        } else {
-            appState.zones = [];
+        });
+
+        if (previousZones.length === 0 && appState.zones.length > 0) {
+            logActivity('database', 'Conexión con Firebase exitosa.');
         }
 
         logicEngine();
         renderAll();
-    }, (error) => {
-        console.error("Error al leer datos de Firebase:", error);
-        logActivity('wifi-off', 'Error de conexión con Firebase.');
-    });
+    }, (error) => console.error("Error en Firebase:", error));
 }
-
 
 // --- MANEJADORES DE EVENTOS ---
 function addEventListenersToCards() {
-    DOMElements.zonesContainer.querySelectorAll('.water-now-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const zoneId = e.currentTarget.dataset.zoneId;
-            const zone = appState.zones.find(z => z.id === zoneId);
+    DOMElements.zonesContainer.addEventListener('click', (e) => {
+        const button = e.target.closest('button');
+        if (!button) return;
+
+        const zoneId = button.dataset.zoneId;
+        const zone = appState.zones.find(z => z.id === zoneId);
+
+        if (button.classList.contains('water-now-btn')) {
             if (!zone) return;
             const zoneRef = ref(database, `zonas/${zoneId}`);
-            update(zoneRef, { comando: "REGAR", verificandoRiego: true });
+            update(zoneRef, { comando: "REGAR" });
             logActivity('send', `Orden de riego enviada a ${zone.name}.`);
-            setTimeout(() => {
-                const latestZoneState = appState.zones.find(z => z.id === zoneId);
-                if (latestZoneState && latestZoneState.comando === "REGAR") {
-                    logActivity('alert-triangle', `Dispositivo de '${zone.name}' no respondió. Reseteando comando.`);
-                    update(zoneRef, { comando: "NINGUNO", verificandoRiego: false });
-                }
-            }, 30000);
-        });
-    });
-
-    DOMElements.zonesContainer.querySelectorAll('.reactivate-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const zoneId = e.currentTarget.dataset.zoneId;
-            const zone = appState.zones.find(z => z.id === zoneId);
+        }
+        else if (button.classList.contains('reactivate-btn')) {
             if (!zone) return;
             zone.status = 'ok';
             zone.contadorFallos = 0;
             renderAll();
             const zoneRef = ref(database, `zonas/${zoneId}`);
             update(zoneRef, { status: 'ok', contadorFallos: 0 });
-            logActivity('check-circle-2', `Zona '${zone.name}' reactivada manualmente.`);
-        });
-    });
-
-    DOMElements.zonesContainer.querySelectorAll('.stats-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const zoneId = e.currentTarget.dataset.zoneId;
-            const zone = appState.zones.find(z => z.id === zoneId);
+            logActivity('check-circle-2', `Zona '${zone.name}' reactivada.`);
+        }
+        else if (button.classList.contains('stats-btn')) {
             if (!zone) return;
             document.getElementById('stats-modal-title').textContent = `Estadísticas de: ${zone.name}`;
             renderCharts(zone); 
             DOMElements.statsModal.classList.remove('hidden');
-        });
-    });
-
-    DOMElements.zonesContainer.querySelectorAll('.delete-zone-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const zoneId = e.currentTarget.dataset.zoneId;
+        }
+        else if (button.classList.contains('delete-zone-btn')) {
             appState.ui.zoneToDeleteId = zoneId;
             DOMElements.deleteConfirmModal.classList.remove('hidden');
-        });
+        }
     });
 }
 
@@ -360,12 +320,11 @@ function renderCharts(zone) {
 async function fetchWeatherData(location) {
     try {
         const { lat, lon } = location;
-        const apiUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,precipitation&hourly=shortwave_radiation,precipitation_probability&timezone=auto`;
+        const apiUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&hourly=precipitation_probability&timezone=auto`;
         const response = await fetch(apiUrl);
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
         const data = await response.json();
         appState.global.weather.temperature = Math.round(data.current.temperature_2m);
-        appState.global.weather.condition = weatherCodeToString(data.current.weather_code);
         appState.global.weather.rainProbability = data.hourly.precipitation_probability[new Date().getHours()];
     } catch (error) {
         console.error("Error fetching weather data:", error);
@@ -373,10 +332,6 @@ async function fetchWeatherData(location) {
         logicEngine();
         renderAll();
     }
-}
-function weatherCodeToString(code) {
-    const codes = { 0: 'Despejado', 1: 'Principalmente despejado', 2: 'Parcialmente nublado', 3: 'Nublado', 45: 'Niebla', 48: 'Niebla con escarcha', 51: 'Llovizna ligera', 53: 'Llovizna moderada', 55: 'Llovizna densa', 61: 'Lluvia ligera', 63: 'Lluvia moderada', 65: 'Lluvia fuerte', 80: 'Chubascos ligeros', 81: 'Chubascos moderados', 82: 'Chubascos violentos', 95: 'Tormenta', 96: 'Tormenta con granizo ligero', 99: 'Tormenta con granizo fuerte' };
-    return codes[code] || 'Clima desconocido';
 }
 
 function initEventListeners() {
@@ -391,7 +346,7 @@ function initEventListeners() {
         const zonesRef = ref(database, 'zonas');
         const newZoneRef = push(zonesRef);
         set(newZoneRef, {
-            nombre: newZoneName, perfilPlanta: newPlantProfile, humedad: 0, comando: "NINGUNO", status: "ok", contadorFallos: 0, verificandoRiego: false
+            nombre: newZoneName, perfilPlanta: newPlantProfile, humedad: 0, comando: "NINGUNO", status: "ok", contadorFallos: 0
         }).then(() => {
             logActivity('plus-circle', `Nueva zona '${newZoneName}' añadida.`);
             DOMElements.addZoneForm.reset();
@@ -424,18 +379,24 @@ function initEventListeners() {
 // --- MOTOR DE LÓGICA DE RIEGO INTELIGENTE ---
 function logicEngine() {
     if (appState.isSystemPaused || appState.zones.length === 0) {
-        appState.nextIrrigation = { zoneId: null, reason: 'Sistema en pausa o sin zonas.', status: 'paused' };
+        appState.nextIrrigation = { zoneId: null, reason: 'Sistema en pausa.', status: 'paused', endTime: 0 };
         saveNextIrrigationState();
         return;
+    }
+
+    if (appState.nextIrrigation.zoneId) {
+        const isZoneStillPresent = appState.zones.some(z => z.id === appState.nextIrrigation.zoneId);
+        if (!isZoneStillPresent) {
+            logActivity('info', 'La zona programada fue eliminada. Recalculando...');
+            appState.nextIrrigation = { zoneId: null, reason: 'Recalculando...', status: 'calculating', endTime: 0 };
+        }
     }
     
     if (appState.nextIrrigation.zoneId && appState.nextIrrigation.reason.includes('Crítica')) {
         const scheduledZone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
         if (scheduledZone && scheduledZone.humedad > 10) {
-            logActivity('check-circle', `Humedad en '${scheduledZone.name}' recuperada. Riego de emergencia cancelado.`);
-            appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
-            saveNextIrrigationState();
-            renderNextIrrigation();
+            logActivity('check-circle', `Humedad recuperada en '${scheduledZone.name}'. Riego de emergencia cancelado.`);
+            appState.nextIrrigation = { zoneId: null, reason: 'Zonas húmedas.', status: 'ok', endTime: 0 };
         }
     }
 
@@ -447,25 +408,18 @@ function logicEngine() {
         const targetZone = allNeedyZones[0];
         const isCritical = targetZone.humedad <= 10;
         
-        if (appState.global.weather.rainProbability > 60 && !isCritical) {
-            appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido por lluvia.', status: 'rain_pause' };
-            saveNextIrrigationState();
-            return;
-        }
-
         appState.nextIrrigation = {
             zoneId: targetZone.id,
             countdownSeconds: isCritical ? 120 : 300, 
             reason: isCritical ? `¡Humedad Crítica! (${targetZone.humedad}%)` : `Humedad baja (${targetZone.humedad}%)`,
             status: 'scheduled'
         };
-        saveNextIrrigationState();
-        renderNextIrrigation();
-        return;
+    } else {
+        appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok', endTime: 0 };
     }
-
-    appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
+    
     saveNextIrrigationState();
+    renderNextIrrigation();
 }
 
 // --- INICIALIZACIÓN ---
@@ -477,22 +431,23 @@ document.addEventListener('DOMContentLoaded', () => {
     catch(e) { console.error("Error al inicializar Firebase:", e); }
 
     setInterval(() => {
-        if (appState.nextIrrigation.countdownSeconds > 0 && !appState.isSystemPaused) {
-            appState.nextIrrigation.countdownSeconds--;
+        if (appState.nextIrrigation.endTime > Date.now() && !appState.isSystemPaused) {
+            const remaining = Math.round((appState.nextIrrigation.endTime - Date.now()) / 1000);
+            appState.nextIrrigation.countdownSeconds = remaining > 0 ? remaining : 0;
+
             if (appState.nextIrrigation.countdownSeconds <= 0) {
                 const targetZoneId = appState.nextIrrigation.zoneId;
                 const zone = appState.zones.find(z => z.id === targetZoneId);
                 
-                if (zone) {
-                    if (zone.status === 'error') {
-                        logActivity('x-circle', `Riego omitido en '${zone.name}' porque está fuera de servicio.`);
-                    } else {
-                        const zoneRef = ref(database, `zonas/${targetZoneId}`);
-                        update(zoneRef, { comando: "REGAR", verificandoRiego: true });
-                        logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
-                    }
+                if (zone && zone.status !== 'error') {
+                    const zoneRef = ref(database, `zonas/${targetZoneId}`);
+                    update(zoneRef, { comando: "REGAR" });
+                    logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
+                } else if (zone && zone.status === 'error') {
+                     logActivity('x-circle', `Riego omitido en '${zone.name}' porque está fuera de servicio.`);
                 }
-                appState.nextIrrigation = { zoneId: null, reason: 'Evaluando siguiente zona...', status: 'calculating' };
+                
+                appState.nextIrrigation = { zoneId: null, reason: 'Evaluando siguiente...', status: 'calculating', endTime: 0 };
                 saveNextIrrigationState();
                 logicEngine(); 
             }
@@ -510,4 +465,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     setInterval(updateClock, 1000);
     updateClock();
+    
+    // Animación de fondo
+    const canvas = document.getElementById('background-canvas'); 
+    const ctx = canvas.getContext('2d');
+    let particlesArray;
+    function setupCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+    setupCanvas();
+    class Particle { constructor() { this.x = Math.random() * canvas.width; this.y = Math.random() * canvas.height; this.size = Math.random() * 2 + 1; this.speedX = Math.random() * 0.4 - 0.2; this.speedY = Math.random() * 0.4 - 0.2; } update() { if (this.x > canvas.width || this.x < 0) this.speedX = -this.speedX; if (this.y > canvas.height || this.y < 0) this.speedY = -this.speedY; this.x += this.speedX; this.y += this.speedY; } draw() { ctx.fillStyle = 'rgba(56, 189, 248, 0.2)'; ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill(); } }
+    function initParticles() { particlesArray = []; let num = (canvas.height * canvas.width) / 9000; for (let i = 0; i < num; i++) particlesArray.push(new Particle()); }
+    initParticles();
+    function connectParticles() { for (let a = 0; a < particlesArray.length; a++) { for (let b = a; b < particlesArray.length; b++) { let dist = ((particlesArray[a].x - particlesArray[b].x) ** 2) + ((particlesArray[a].y - particlesArray[b].y) ** 2); if (dist < (canvas.width / 7) * (canvas.height / 7)) { let opacity = 1 - (dist / 20000); ctx.strokeStyle = `rgba(56, 189, 248, ${opacity * 0.1})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(particlesArray[a].x, particlesArray[a].y); ctx.lineTo(particlesArray[b].x, particlesArray[b].y); ctx.stroke(); } } } }
+    function animate() { ctx.clearRect(0, 0, canvas.width, canvas.height); particlesArray.forEach(p => { p.update(); p.draw(); }); connectParticles(); requestAnimationFrame(animate); }
+    animate();
+    window.addEventListener('resize', () => { setupCanvas(); initParticles(); });
 });
