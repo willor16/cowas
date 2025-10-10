@@ -102,8 +102,8 @@ function createZoneCardHTML(zone) {
     const colorHex = statusInfo.gradient.split(', ')[1];
 
     const actionButton = currentStatus === 'error'
-        ? `<button class="reactivate-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-yellow-500 hover:bg-yellow-600" data-zone-id="${zone.id}"><i data-lucide="refresh-cw" class="w-5 h-5 mr-2"></i> Reactivar</button>`
-        : `<button class="water-now-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center transition-transform transform hover:scale-105 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50" data-zone-id="${zone.id}" ${appState.isSystemPaused ? 'disabled' : ''}><i data-lucide="play" class="w-5 h-5 mr-2"></i> Regar Ahora</button>`;
+        ? `<button class="reactivate-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center" data-zone-id="${zone.id}"><i data-lucide="refresh-cw" class="w-5 h-5 mr-2"></i> Reactivar</button>`
+        : `<button class="water-now-btn font-bold py-2 px-4 rounded-lg w-full flex items-center justify-center" data-zone-id="${zone.id}" ${appState.isSystemPaused ? 'disabled' : ''}><i data-lucide="play" class="w-5 h-5 mr-2"></i> Regar Ahora</button>`;
 
     return `
         <div class="glass-card">
@@ -152,7 +152,12 @@ function renderNextIrrigation() {
         return;
     }
     const zone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
-    if (!zone) return;
+    if (!zone) { // Si la zona programada ya no existe, limpiar la UI
+        appState.nextIrrigation = { zoneId: null, reason: 'Recalculando...', status: 'calculating', endTime: 0 };
+        saveNextIrrigationState();
+        renderNextIrrigation();
+        return;
+    }
 
     const s = appState.nextIrrigation.countdownSeconds;
     const m = Math.floor((s % 3600) / 60).toString().padStart(2, '0');
@@ -387,16 +392,12 @@ function logicEngine() {
     }
 
     if (appState.nextIrrigation.zoneId) {
-        const isZoneStillPresent = appState.zones.some(z => z.id === appState.nextIrrigation.zoneId);
-        if (!isZoneStillPresent) {
-            logActivity('info', 'La zona programada fue eliminada. Recalculando...');
+        const scheduledZone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
+        if (!scheduledZone || scheduledZone.status === 'error') {
+            logActivity('info', `Riego para '${scheduledZone?.name || 'zona eliminada'}' cancelado. Recalculando...`);
             appState.nextIrrigation = { zoneId: null, reason: 'Recalculando...', status: 'calculating', endTime: 0 };
         }
-    }
-    
-    if (appState.nextIrrigation.zoneId && appState.nextIrrigation.reason.includes('Crítica')) {
-        const scheduledZone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
-        if (scheduledZone && scheduledZone.humedad > 10) {
+        else if (appState.nextIrrigation.reason.includes('Crítica') && scheduledZone.humedad > 10) {
             logActivity('check-circle', `Humedad recuperada en '${scheduledZone.name}'. Riego de emergencia cancelado.`);
             appState.nextIrrigation = { zoneId: null, reason: 'Zonas húmedas.', status: 'ok', endTime: 0 };
         }
