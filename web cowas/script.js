@@ -112,7 +112,7 @@ function createZoneCardHTML(zone) {
                 <div>
                     <div class="flex justify-between items-start">
                         <h3 class="text-lg sm:text-xl font-bold text-white pr-2">${zoneName}</h3>
-                        <div class="status-icon-bg p-3 rounded-full" style="background-color: ${colorHex}20;">
+                        <div class="status-icon-bg p-3 rounded-full" style="background-color: ${colorHex}30;">
                             <i data-lucide="${statusInfo.icon}" class="w-6 h-6 sm:h-8 sm:w-8" style="color: ${colorHex};"></i>
                         </div>
                     </div>
@@ -223,10 +223,12 @@ function connectToFirebase() {
 
         appState.zones.forEach(currentZone => {
             const prevZone = previousZones.find(p => p.id === currentZone.id);
-            if (prevZone && prevZone.comando === "REGAR" && currentZone.comando === "NINGUNO") {
+            if (prevZone && prevZone.verificandoRiego && prevZone.comando === "REGAR" && currentZone.comando === "NINGUNO") {
                 const humidityBefore = prevZone.humedad;
                 const zoneRef = ref(database, `zonas/${currentZone.id}`);
                 
+                update(zoneRef, { verificandoRiego: false });
+
                 logActivity('hourglass', `Riego en '${currentZone.name}' finalizado. Verificando absorción en 1 minuto.`);
                 
                 setTimeout(() => {
@@ -269,7 +271,7 @@ function addEventListenersToCards() {
         if (button.classList.contains('water-now-btn')) {
             if (!zone) return;
             const zoneRef = ref(database, `zonas/${zoneId}`);
-            update(zoneRef, { comando: "REGAR" });
+            update(zoneRef, { comando: "REGAR", verificandoRiego: true });
             logActivity('send', `Orden de riego enviada a ${zone.name}.`);
         }
         else if (button.classList.contains('reactivate-btn')) {
@@ -306,7 +308,7 @@ function renderCharts(zone) {
     if (humidityChart) humidityChart.destroy();
     const hLabels = Array.from({ length: 16 }, (_, i) => `-${i * 3}h`).reverse();
     const hData = Array.from({ length: 16 }, () => Math.floor(Math.random() * 50) + 30);
-    if (zone && zone.humedad) hData[15] = zone.humedad;
+    if (zone && zone.humedad !== undefined) hData[15] = zone.humedad;
     humidityChart = new Chart(humidityCtx, { type: 'line', data: { labels: hLabels, datasets: [{ label: 'Humedad %', data: hData, borderColor: '#22d3ee', backgroundColor: 'rgba(34, 211, 238, 0.1)', fill: true, tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#94a3b8' } }, x: { grid: { color: 'rgba(255, 255, 255, 0.05)' }, ticks: { color: '#94a3b8' } } } } });
 
     const savingsCtx = document.getElementById('savings-chart').getContext('2d');
@@ -346,7 +348,7 @@ function initEventListeners() {
         const zonesRef = ref(database, 'zonas');
         const newZoneRef = push(zonesRef);
         set(newZoneRef, {
-            nombre: newZoneName, perfilPlanta: newPlantProfile, humedad: 0, comando: "NINGUNO", status: "ok", contadorFallos: 0
+            nombre: newZoneName, perfilPlanta: newPlantProfile, humedad: 0, comando: "NINGUNO", status: "ok", contadorFallos: 0, verificandoRiego: false
         }).then(() => {
             logActivity('plus-circle', `Nueva zona '${newZoneName}' añadida.`);
             DOMElements.addZoneForm.reset();
@@ -441,7 +443,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 if (zone && zone.status !== 'error') {
                     const zoneRef = ref(database, `zonas/${targetZoneId}`);
-                    update(zoneRef, { comando: "REGAR" });
+                    update(zoneRef, { comando: "REGAR", verificandoRiego: true });
                     logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
                 } else if (zone && zone.status === 'error') {
                      logActivity('x-circle', `Riego omitido en '${zone.name}' porque está fuera de servicio.`);
@@ -466,7 +468,6 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(updateClock, 1000);
     updateClock();
     
-    // Animación de fondo
     const canvas = document.getElementById('background-canvas'); 
     const ctx = canvas.getContext('2d');
     let particlesArray;
