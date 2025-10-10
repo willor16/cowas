@@ -282,7 +282,6 @@ function connectToFirebase() {
 
 // --- MANEJADORES DE EVENTOS ---
 function addEventListenersToCards() {
-    // .water-now-btn
     DOMElements.zonesContainer.querySelectorAll('.water-now-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
@@ -291,7 +290,6 @@ function addEventListenersToCards() {
             const zoneRef = ref(database, `zonas/${zoneId}`);
             update(zoneRef, { comando: "REGAR", verificandoRiego: true });
             logActivity('send', `Orden de riego enviada a ${zone.name}.`);
-
             setTimeout(() => {
                 const latestZoneState = appState.zones.find(z => z.id === zoneId);
                 if (latestZoneState && latestZoneState.comando === "REGAR") {
@@ -302,7 +300,6 @@ function addEventListenersToCards() {
         });
     });
 
-    // .reactivate-btn
     DOMElements.zonesContainer.querySelectorAll('.reactivate-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
@@ -317,7 +314,6 @@ function addEventListenersToCards() {
         });
     });
 
-    // .stats-btn
     DOMElements.zonesContainer.querySelectorAll('.stats-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
@@ -329,7 +325,6 @@ function addEventListenersToCards() {
         });
     });
 
-    // .delete-zone-btn
     DOMElements.zonesContainer.querySelectorAll('.delete-zone-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const zoneId = e.currentTarget.dataset.zoneId;
@@ -369,7 +364,6 @@ async function fetchWeatherData(location) {
         const response = await fetch(apiUrl);
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
         const data = await response.json();
-
         appState.global.weather.temperature = Math.round(data.current.temperature_2m);
         appState.global.weather.condition = weatherCodeToString(data.current.weather_code);
         appState.global.weather.rainProbability = data.hourly.precipitation_probability[new Date().getHours()];
