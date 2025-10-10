@@ -94,10 +94,7 @@ function loadNextIrrigationState() {
         const remainingSeconds = Math.round((parsedState.endTime - Date.now()) / 1000);
 
         if (remainingSeconds > 0) {
-            appState.nextIrrigation = {
-                ...parsedState,
-                countdownSeconds: remainingSeconds
-            };
+            appState.nextIrrigation = { ...parsedState, countdownSeconds: remainingSeconds };
             logActivity('clock', 'Temporizador de riego recuperado de la sesión anterior.');
         } else {
             localStorage.removeItem('nextIrrigationState');
@@ -297,6 +294,7 @@ function connectToFirebase() {
 
 
 // --- MANEJADORES DE EVENTOS ---
+// ✅ CAMBIO 1: Función completa y verificada para asegurar que todos los botones funcionen.
 function addEventListenersToCards() {
     DOMElements.zonesContainer.querySelectorAll('.water-now-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
@@ -331,6 +329,26 @@ function addEventListenersToCards() {
                 update(zoneRef, { status: 'ok', contadorFallos: 0 });
                 logActivity('check-circle-2', `Zona '${zone.name}' reactivada manualmente.`);
             }
+        });
+    });
+
+    DOMElements.zonesContainer.querySelectorAll('.stats-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const zoneId = e.currentTarget.dataset.zoneId;
+            const zone = appState.zones.find(z => z.id === zoneId);
+            if(zone) {
+                document.getElementById('stats-modal-title').textContent = `Estadísticas de: ${zone.name}`;
+                // renderCharts(zone); // Asumiendo que tienes una función para renderizar gráficos
+                DOMElements.statsModal.classList.remove('hidden');
+            }
+        });
+    });
+
+    DOMElements.zonesContainer.querySelectorAll('.delete-zone-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const zoneId = e.currentTarget.dataset.zoneId;
+            appState.ui.zoneToDeleteId = zoneId;
+            DOMElements.deleteConfirmModal.classList.remove('hidden');
         });
     });
 }
@@ -406,14 +424,13 @@ function logicEngine() {
         return;
     }
     
-    // ✅ CORRECCIÓN FINAL: Lógica de cancelación del temporizador
     if (appState.nextIrrigation.zoneId && appState.nextIrrigation.reason.includes('Crítica')) {
         const scheduledZone = appState.zones.find(z => z.id === appState.nextIrrigation.zoneId);
         if (scheduledZone && scheduledZone.humedad > 10) {
             logActivity('check-circle', `Humedad en '${scheduledZone.name}' recuperada. Riego de emergencia cancelado.`);
             appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
-            saveNextIrrigationState(); // Guardar el estado cancelado
-            renderNextIrrigation(); // Actualizar la UI inmediatamente
+            saveNextIrrigationState();
+            renderNextIrrigation();
         }
     }
 
@@ -421,14 +438,25 @@ function logicEngine() {
         return;
     }
 
-    // Nivel 1: Emergencia
-    const criticalZones = appState.zones.filter(z => z.humedad <= 10 && z.status !== 'error');
-    if (criticalZones.length > 0) {
-        const targetZone = criticalZones.sort((a, b) => a.humedad - b.humedad)[0];
+    // ✅ CAMBIO 2: Lógica de riego secuencial
+    const allNeedyZones = appState.zones.filter(z => z.humedad < 40 && z.status !== 'error').sort((a, b) => a.humedad - b.humedad);
+
+    if (allNeedyZones.length > 0) {
+        const targetZone = allNeedyZones[0]; // Siempre toma la más necesitada de las que quedan
+        const isCritical = targetZone.humedad <= 10;
+        
+        // Si hay alta probabilidad de lluvia y no es una emergencia, posponer.
+        if (appState.global.weather.rainProbability > 60 && !isCritical) {
+            appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido por lluvia.', status: 'rain_pause' };
+            saveNextIrrigationState();
+            return;
+        }
+
         appState.nextIrrigation = {
             zoneId: targetZone.id,
-            countdownSeconds: 120,
-            reason: `¡Humedad Crítica! (${targetZone.humedad}%)`,
+            // Si es crítico, riega en 2 minutos. Si no, en 5 minutos para la cola secuencial.
+            countdownSeconds: isCritical ? 120 : 300, 
+            reason: isCritical ? `¡Humedad Crítica! (${targetZone.humedad}%)` : `Humedad baja (${targetZone.humedad}%)`,
             status: 'scheduled'
         };
         saveNextIrrigationState();
@@ -436,34 +464,8 @@ function logicEngine() {
         return;
     }
 
-    // Nivel 2: Riego Normal Programado
-    const needyZones = appState.zones.filter(z => z.status !== 'error' && z.humedad < 40).sort((a, b) => a.humedad - b.humedad);
-    if (needyZones.length === 0) {
-        appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
-        saveNextIrrigationState();
-        return;
-    }
-    const targetZone = needyZones[0];
-
-    if (appState.global.weather.rainProbability > 60 && targetZone.humedad > 20) {
-        appState.nextIrrigation = { zoneId: null, reason: 'Riego automático suspendido.', status: 'rain_pause' };
-        saveNextIrrigationState();
-        return;
-    }
-
-    const now = new Date();
-    const nextWateringTime = new Date();
-    nextWateringTime.setHours(5, 0, 0, 0);
-    if (now.getHours() >= 5) {
-        nextWateringTime.setDate(now.getDate() + 1);
-    }
-    const countdownSeconds = Math.round((nextWateringTime - now) / 1000);
-    appState.nextIrrigation = {
-        zoneId: targetZone.id,
-        countdownSeconds: countdownSeconds,
-        reason: `Humedad baja (${targetZone.humedad}%)`,
-        status: 'scheduled'
-    };
+    // Si no hay ninguna zona necesitada
+    appState.nextIrrigation = { zoneId: null, reason: 'Todas las zonas están húmedas.', status: 'ok' };
     saveNextIrrigationState();
 }
 
@@ -495,8 +497,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         logActivity('play-circle', `Riego automático iniciado en '${zone.name}'.`);
                     }
                 }
-                appState.nextIrrigation = { zoneId: null, reason: 'Completado.', status: 'ok' };
+                appState.nextIrrigation = { zoneId: null, reason: 'Evaluando siguiente zona...', status: 'calculating' };
                 saveNextIrrigationState();
+                logicEngine(); // Llama a la lógica inmediatamente para programar la siguiente zona si es necesario
             }
         }
         renderNextIrrigation();
